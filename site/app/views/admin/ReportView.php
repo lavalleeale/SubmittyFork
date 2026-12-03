@@ -19,11 +19,12 @@ class ReportView extends AbstractView {
         ]);
     }
 
-    public function showFullGradebook($grade_file, string $grade_summaries_last_run) {
+    /**
+     * @param array<string, array{file: string, label: string}> $available_sorts
+     */
+    public function showFullGradebook($grade_file, string $grade_summaries_last_run, array $available_sorts = [], string $selected_sort = 'overall', bool $show_warning = false, ?int $days_since_run = null) {
         $this->core->getOutput()->addBreadcrumb('Gradebook');
         $this->core->getOutput()->addInternalCss('rainbow-grades.css');
-
-        $display_rainbow_grades_summary = $this->core->getConfig()->displayRainbowGradesSummary();
 
         return $this->core->getOutput()->renderTwigTemplate("submission/RainbowGrades.twig", [
             "show_summary" => $grade_file !== null,
@@ -31,6 +32,11 @@ class ReportView extends AbstractView {
             "extra_label" => "For All Students",
             "grade_summaries_last_run" => $grade_summaries_last_run,
             'rainbow_grades_csv_url' => $this->core->buildCourseUrl(['reports', 'rainbow_grades_csv']),
+            'show_warning' => $show_warning,
+            'days_since_run' => $days_since_run,
+            'available_sorts' => $available_sorts,
+            'selected_sort' => $selected_sort,
+            'gradebook_url' => $this->core->buildCourseUrl(['gradebook']),
         ]);
     }
 }

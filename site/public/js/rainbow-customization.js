@@ -194,6 +194,17 @@ function DetectSameSectionName() {
     warningIcon.toggle(hasDuplicates);
 }
 
+function getOmittedSections() {
+    // Collect sections omitted from stats
+    const omit_section_from_stats = [];
+
+    $.each($('input[name=\'omit_section_from_statistics\']:checked'), function () {
+        omit_section_from_stats.push(String($(this).data('section')));
+    });
+
+    return omit_section_from_stats;
+}
+
 function getDisplayBenchmark() {
     // Collect display benchmarks
     const display_benchmarks = [];
@@ -258,31 +269,33 @@ function getGradeableBuckets() {
             $(selector).children('.gradeable-li').each(function () {
                 const gradeable = {};
 
-                const children = $(this).children();
-                // children[0] represents <div id="gradeable-pts-div-*">
-                // children[1] represents <div id="gradeable-percents-div-*">
-                // replace divs with inputs
-                children[0] = children[0].querySelector('.max-score'); // can be either 1st, 2nd, or 3rd child
-                children[1] = children[1].children[0];
+                const maxScore = $(this).find('.max-score')[0];
+                const perGradeablePercentInput = $(this).find('div[id^="gradeable-percents-div-"] input')[0];
 
                 // Get max points
-                gradeable.max = parseFloat(children[0].dataset.maxScore);
+                gradeable.max = parseFloat(maxScore.dataset.maxScore);
 
                 // Get gradeable final grade percent, but only if Per Gradeable Percents was selected
-                if ($(children[1]).is(':visible')) {
-                    gradeable.percent = parseFloat(children[1].value) / 100.0;
+                if ($(`#per-gradeable-percents-checkbox-${type}`).is(':checked')) {
+                    gradeable.percent = parseFloat(perGradeablePercentInput.value) / 100.0;
                 }
 
                 // Get gradeable release date
-                gradeable.release_date = children[0].dataset.gradeReleaseDate;
+                gradeable.release_date = maxScore.dataset.gradeReleaseDate;
 
                 // Get gradeable id
-                gradeable.id = $(children).find('.gradeable-id')[0].innerHTML;
+                gradeable.id = $(this).find('.gradeable-id')[0].innerHTML;
+
+                // Get show_notes selection for numeric-text/checkpoint gradeables
+                const showNotesInput = $(this).find('select.gradeable-show-notes-select');
+                if (showNotesInput.length > 0) {
+                    gradeable.show_notes = showNotesInput.val();
+                }
 
                 // Get per-gradeable curve data
                 const curve_points_selected = getSelectedCurveBenchmarks();
 
-                $(children).find('.gradeable-li-curve input').each(function () {
+                $(this).find('.gradeable-li-curve input').each(function () {
                     const benchmark = this.getAttribute('data-benchmark').toString();
 
                     if (curve_points_selected.includes(benchmark) && this.value) {
@@ -665,6 +678,10 @@ function buildJSON() {
         benchmark_percent: getBenchmarkPercent(),
         final_cutoff: getFinalCutoffPercent(),
         section: getSection(),
+        omit_section_from_stats: getOmittedSections(),
+        show_gradeable_configuration: $('#config-toggle').is(':checked'),
+        extra_credit: $('#extra_credit_checkbox').is(':checked'),
+        customize_show_notes: $('#customize_show_notes_checkbox').is(':checked'),
         gradeables: getGradeableBuckets(),
         messages: getMessages(),
         plagiarism: getTableData('plagiarism'),
@@ -766,18 +783,19 @@ function checkBuildStatus() {
         data: { csrf_token: csrfToken },
         dataType: 'json',
         success: function (response) {
-            console.log(response);
             if (response.status === 'success') {
                 $('#save_status').text('Rainbow grades successfully generated!');
                 showLogButton(response.data);
+                refreshBuildNotices();
+                refreshManualGenerationBanner();
             }
             else if (response.status === 'fail') {
                 $('#save_status').text('A failure occurred generating rainbow grades');
                 showLogButton(response.message);
+                refreshBuildNotices();
             }
             else {
                 $('#save_status').text('Internal Server Error');
-                console.log(response);
             }
         },
         error: function (xhr, status, error) {
@@ -786,14 +804,88 @@ function checkBuildStatus() {
     });
 }
 
+function renderBuildNotices(notice) {
+    const banner = $('#rainbow-build-notice');
+    if (!notice) {
+        banner.hide();
+        return;
+    }
+    banner.removeClass('rg-build-notice-error rg-build-notice-warning')
+        .addClass(`rg-build-notice-${notice.level}`);
+    $('#rainbow-build-notice-messages').text(notice.messages.join('\n'));
+    const contact = $('#rainbow-build-notice-contact');
+    if (notice.sysadmin_email) {
+        $('#rainbow-build-notice-email').attr('href', `mailto:${notice.sysadmin_email}`).text(notice.sysadmin_email);
+        contact.show();
+    }
+    else {
+        contact.hide();
+    }
+    banner.show();
+}
+
+function refreshBuildNotices() {
+    $.ajax({
+        type: 'POST',
+        url: buildCourseUrl(['reports', 'rainbow_grades_build_notices']),
+        data: { csrf_token: csrfToken },
+        dataType: 'json',
+        success: function (response) {
+            if (response.status !== 'success') {
+                return;
+            }
+            renderBuildNotices(response.data.notice);
+        },
+        error: function (xhr) {
+            console.error(`Failed to refresh build notices: ${xhr.responseText}`);
+        },
+    });
+}
+
+function refreshManualGenerationBanner() {
+    $.ajax({
+        type: 'POST',
+        url: buildCourseUrl(['reports', 'rainbow_grades_manual_status']),
+        data: { csrf_token: csrfToken },
+        dataType: 'json',
+        success: function (response) {
+            if (response.status !== 'success') {
+                return;
+            }
+            const manual = response.data.rainbow_grades_generated_manually;
+            window.rainbowGradesGeneratedManually = manual;
+            if (!manual) {
+                $('[data-testid="manual-generation-warning-banner"]').remove();
+            }
+        },
+        error: function (xhr) {
+            console.error(`Failed to refresh manual generation status: ${xhr.responseText}`);
+        },
+    });
+}
+
 $(document).ready(() => {
     // Run when page loads
     DetectSameSectionName();
+    renderBuildNotices(window.rainbowBuildNotice);
     $('input[name*=\'display\']').change(() => {
         saveChanges();
     });
     // Register change handlers to update the status message when form inputs change
     $('input[name*=\'display_benchmarks\']').change(() => {
+        saveChanges();
+    });
+    $('input[name*=\'omit_section\']').change(() => {
+        saveChanges();
+    });
+    $('#extra_credit_checkbox').change(() => {
+        saveChanges();
+    });
+    $('#customize_show_notes_checkbox').change(() => {
+        updateShowNotesVisibility();
+        saveChanges();
+    });
+    $('.gradeable-show-notes-select').change(() => {
         saveChanges();
     });
     $('#cust_messages_textarea').on('change keyup paste focusout', () => {
@@ -862,13 +954,7 @@ function saveChanges() {
                 console.error(response);
             }
         },
-        // error: function (jqXHR, textStatus, errorThrown) {
-        //     console.error(`Error status: ${textStatus}`);
-        //     console.error(`Error thrown: ${errorThrown}`);
-        //     console.error(`Server response: ${jqXHR.status} ${jqXHR.statusText}`);
-        // },
         error: function (jqXHR, textStatus, errorThrown) {
-            console.log('AJAX error:', jqXHR, textStatus, errorThrown);
             let errorMsg = `An error occurred: Server response: ${jqXHR.status} ${jqXHR.statusText}`;
             try {
                 // Attempt to parse JSON, if there's HTML, this will fail
@@ -882,6 +968,7 @@ function saveChanges() {
             catch (e) {
                 console.error('Failed to parse JSON response', e);
             }
+            console.error(errorMsg);
         },
     });
 }
@@ -945,6 +1032,23 @@ function setCustomizationItemVisibility(elem) {
     // manual grading is dependent on final grade cutoffs
     if (checkbox_name === 'final_grade') {
         $('#manual-grading').toggle(is_checked);
+    }
+}
+
+function updateShowNotesVisibility() {
+    const shouldShowShowNotes = $('#config-toggle').is(':checked') && $('#customize_show_notes_checkbox').is(':checked');
+    $('.gradeable-show-notes-config').toggle(shouldShowShowNotes);
+}
+
+function initializeCustomizeShowNotesCheckbox() {
+    // Backward-compatible fallback for existing config files that predate the
+    // customize_show_notes field: if any non-default show_notes value exists,
+    // enable the toggle on load.
+    const hasCustomizedShowNotes = $('.gradeable-show-notes-select').toArray()
+        .some((select) => select.value !== 'never');
+
+    if (hasCustomizedShowNotes) {
+        $('#customize_show_notes_checkbox').prop('checked', true);
     }
 }
 
@@ -1014,6 +1118,90 @@ $(document).ready(() => {
     $(document).ready(() => {
         $('#rg_web_ui_loading').hide();
         $('#rg_web_ui').show();
+        initializeCustomizeShowNotesCheckbox();
+        // Add toggle for Category/Gradeable Configuration
+        // Whether config items are visible
+        let configVisible = $('#config-toggle').is(':checked');
+
+        // Initially hide config items
+        $('#checkboxControls').hide();
+        $('div[id^="dropLowestDiv-"]').hide();
+        $('input[id^="per-gradeable-percents-checkbox-"]').hide();
+        $('label[id^="per-gradeable-percents-label-"]').hide();
+        $('button[id^="per-gradeable-percents-reset-"]').hide();
+        $('div[id^="gradeable-percents-div-"]').hide();
+        $('i[id^="per-gradeable-percents-warning-"]').hide();
+        if (configVisible) {
+            $('#checkboxControls').show();
+            if ($('#drop_lowest_checkbox').is(':checked')) {
+                $('div[id^="dropLowestDiv-"]').show();
+            }
+            $('input[id^="per-gradeable-percents-checkbox-"]').show();
+            $('label[id^="per-gradeable-percents-label-"]').show();
+            $('button[id^="per-gradeable-percents-reset-"]').show();
+            $('input[id^="per-gradeable-percents-checkbox-"]').each(function () {
+                const bucket = this.id.match(/^per-gradeable-percents-checkbox-(.+)$/)[1];
+                const percentsInputsInBucket = $(`div[id^="gradeable-percents-div-${bucket}"]`);
+                const resetButtonInBucket = $(`button[id^="per-gradeable-percents-reset-${bucket}"]`);
+                const isChecked = $(this).is(':checked');
+
+                percentsInputsInBucket.each((index, percentInput) => {
+                    $(percentInput).toggle(isChecked);
+                });
+                resetButtonInBucket.each((index, resetButton) => {
+                    $(resetButton).toggle(isChecked);
+                });
+                if (isChecked) {
+                    ClampPerGradeablePercents(percentsInputsInBucket.children()[0], bucket);
+                }
+            });
+        }
+        updateShowNotesVisibility();
+
+        $('#config-toggle').change(() => {
+            configVisible = $('#config-toggle').is(':checked');
+
+            if (configVisible) {
+                $('#checkboxControls').show();
+                if ($('#drop_lowest_checkbox').is(':checked')) {
+                    $('div[id^="dropLowestDiv-"]').show();
+                }
+                // Show Per Gradeable Percents controls
+                $('input[id^="per-gradeable-percents-checkbox-"]').show();
+                $('label[id^="per-gradeable-percents-label-"]').show();
+                $('button[id^="per-gradeable-percents-reset-"]').show();
+                // Show percents inputs if checkboxes are checked
+                $('input[id^="per-gradeable-percents-checkbox-"]').each(function () {
+                    const bucket = this.id.match(/^per-gradeable-percents-checkbox-(.+)$/)[1];
+                    const percentsInputsInBucket = $(`div[id^="gradeable-percents-div-${bucket}"]`);
+                    const resetButtonInBucket = $(`button[id^="per-gradeable-percents-reset-${bucket}"]`);
+                    const isChecked = $(this).is(':checked');
+
+                    percentsInputsInBucket.each((index, percentInput) => {
+                        $(percentInput).toggle(isChecked);
+                    });
+                    resetButtonInBucket.each((index, resetButton) => {
+                        $(resetButton).toggle(isChecked);
+                    });
+                    // Show warning if applicable
+                    if (isChecked) {
+                        ClampPerGradeablePercents(percentsInputsInBucket.children()[0], bucket);
+                    }
+                });
+                updateShowNotesVisibility();
+            }
+            else {
+                $('#checkboxControls').hide();
+                $('div[id^="dropLowestDiv-"]').hide();
+                // Hide Per Gradeable Percents controls
+                $('input[id^="per-gradeable-percents-checkbox-"]').hide();
+                $('label[id^="per-gradeable-percents-label-"]').hide();
+                $('button[id^="per-gradeable-percents-reset-"]').hide();
+                $('div[id^="gradeable-percents-div-"]').hide();
+                $('i[id^="per-gradeable-percents-warning-"]').hide();
+                updateShowNotesVisibility();
+            }
+        });
     });
 });
 
@@ -1078,23 +1266,45 @@ $(document).ready(() => {
 });
 
 $(document).ready(() => {
-    $('#pencilIcon').click((event) => {
-        event.stopPropagation();
-        const checkboxControls = $('#checkboxControls');
-        const dropLowestDiv = $('#dropLowestDiv');
-
-        checkboxControls.css('display') === 'none'
-            ? checkboxControls.show()
-            : checkboxControls.hide() && dropLowestDiv.hide();
-    });
     $('#drop_lowest_checkbox').change(function (event) {
         event.stopPropagation();
-        const dropLowestDivs = $('div[id^="dropLowestDiv-"]');
         const isChecked = $(this).is(':checked');
+
+        if (!isChecked) {
+            // Check if any bucket has remove_lowest > 0 before allowing uncheck
+            let hasRemoveLowest = false;
+
+            $('input[id^="config-remove_lowest-"]').each(function () {
+                if (parseInt($(this).val()) > 0) {
+                    hasRemoveLowest = true;
+                    return false;
+                }
+            });
+
+            if (hasRemoveLowest) {
+                alert('"Remove lowest" cannot be disabled when one or more buckets have remove-lowest values.');
+                $(this).prop('checked', true);
+                return;
+            }
+        }
+        const dropLowestDivs = $('div[id^="dropLowestDiv-"]');
 
         dropLowestDivs.each((index, dropLowestDiv) => {
             $(dropLowestDiv).css('display', isChecked ? 'block' : 'none');
         });
+    });
+
+    // Initialize remove lowest toggle based on loaded values.
+    $('input[id^="config-remove_lowest-"]').each(function () {
+        if (parseInt($(this).val()) > 0) {
+            $('#drop_lowest_checkbox').prop('checked', true);
+            const dropLowestDivs = $('div[id^="dropLowestDiv-"]');
+
+            dropLowestDivs.each((index, dropLowestDiv) => {
+                $(dropLowestDiv).css('display', 'block');
+            });
+            return false;
+        }
     });
 
     { // Manage performance warnings table
@@ -1141,47 +1351,21 @@ $(document).ready(() => {
         });
     });
 
-    // Per Gradeable Percents checked on-ready if at least one Per Gradeable Percents is checked
-    const enablePerGradeablePercents = $('#enable-per-gradeable-percents');
-    const perGradeablePercentsCheckboxes = $('input[id^="per-gradeable-percents-checkbox-"]');
-    perGradeablePercentsCheckboxes.each((index, perGradeablePercentsCheckboxDOMElement) => {
-        if ($(perGradeablePercentsCheckboxDOMElement).is(':checked')) {
-            enablePerGradeablePercents.prop('checked', true);
-            return false; // Break loop
-        }
-    });
-
     // Control visibility of per gradeable percent checkboxes
+    const perGradeablePercentsCheckboxes = $('input[id^="per-gradeable-percents-checkbox-"]');
     const perGradeablePercentsLabels = $('label[id^="per-gradeable-percents-label-"]');
     const perGradeablePercentsReset = $('button[id^="per-gradeable-percents-reset-"]');
-    const isChecked = enablePerGradeablePercents.is(':checked');
+
+    // Always show per gradeable percent controls
     perGradeablePercentsCheckboxes.each((index, checkbox) => {
-        $(checkbox).toggle(isChecked);
+        $(checkbox).show();
     });
     perGradeablePercentsLabels.each((index, label) => {
-        $(label).toggle(isChecked);
+        $(label).show();
     });
     perGradeablePercentsReset.each((index, button) => {
-        if (isChecked === false) { // Only hide, otherwise element will be out of place
-            $(button).hide();
-        }
+        $(button).show();
     });
-    enablePerGradeablePercents.change(function (event) {
-        event.stopPropagation();
-        const isChecked = $(this).is(':checked');
-        perGradeablePercentsCheckboxes.each((index, checkbox) => {
-            $(checkbox).toggle(isChecked);
-        });
-        perGradeablePercentsLabels.each((index, label) => {
-            $(label).toggle(isChecked);
-        });
-        perGradeablePercentsReset.each((index, button) => {
-            if (isChecked === false) { // Only hide, otherwise element will be out of place
-                $(button).hide();
-            }
-        });
-    });
-
     // Control visibility of per gradeable percent input boxes
     perGradeablePercentsCheckboxes.each((index, perGradeablePercentsCheckboxDOMElement) => {
         const perGradeablePercentsCheckbox = $(perGradeablePercentsCheckboxDOMElement);
@@ -1201,6 +1385,23 @@ $(document).ready(() => {
         perGradeablePercentsCheckbox.change(function (event) {
             event.stopPropagation();
             const isChecked = $(this).is(':checked');
+
+            if (!isChecked) {
+                // Check if all percents are equal before allowing uncheck
+                const percents = [];
+
+                percentsInputsInBucket.find('input').each(function () {
+                    percents.push(parseFloat($(this).val()));
+                });
+                const firstPercent = percents[0];
+                const allEqual = percents.every((p) => p === firstPercent);
+
+                if (!allEqual) {
+                    alert('"Per Gradeable Percents" cannot be disabled when not all assignments have equal weights.');
+                    $(this).prop('checked', true);
+                    return;
+                }
+            }
             percentsInputsInBucket.each((index, percentInput) => {
                 $(percentInput).toggle(isChecked);
             });

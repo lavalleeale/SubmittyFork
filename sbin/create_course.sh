@@ -12,10 +12,11 @@ fi
 ########################################################################################################################
 ########################################################################################################################
 
-CONF_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"/../config
+CONF_DIR="/var/local/submitty/config"
+SUBMITTY_INSTALL_DIR=$(jq -r '.submitty_install_dir' "${CONF_DIR}/submitty.json")
+CONF_DIR="$SUBMITTY_INSTALL_DIR/config"
 
 SUBMITTY_REPOSITORY_DIR=$(jq -r '.submitty_repository' "${CONF_DIR}/submitty.json")
-SUBMITTY_INSTALL_DIR=$(jq -r '.submitty_install_dir' "${CONF_DIR}/submitty.json")
 SUBMITTY_DATA_DIR=$(jq -r '.submitty_data_dir' "${CONF_DIR}/submitty.json")
 SUBMISSION_URL=$(jq -r '.submission_url' "${CONF_DIR}/submitty.json")
 
@@ -31,7 +32,7 @@ DATABASE_USER=$(jq -r '.database_user' "${CONF_DIR}/database.json")
 DATABASE_PASS=$(jq -r '.database_password' "${CONF_DIR}/database.json")
 DATABASE_COURSE_USER=$(jq -r '.database_course_user' "${CONF_DIR}/database.json")
 echo $DATABASE_COURSE_USER
-
+echo "--- $CONF_DIR"
 ########################################################################################################################
 ########################################################################################################################
 
@@ -249,6 +250,7 @@ create_and_set  u=rwx,g=rwxs,o=   "$instructor"  "$ta_www_group"  "$course_dir/c
 
 # NOTE: on each student submission, files are written to these directories
 #               drwxr-s---        $PHP_USER           ta_www_group      submissions/
+#               drwxrws---        $DAEMON_USER        ta_www_group      submissions_processed/
 #               drwxr-s---        $PHP_USER           ta_www_group      config_upload/
 #               drwxr-s---        $PHP_USER           ta_www_group      site/
 #               drwxr-s---        $DAEMON_USER        ta_www_group      results/
@@ -264,6 +266,7 @@ create_and_set  u=rwx,g=rwxs,o=   "$instructor"  "$ta_www_group"  "$course_dir/c
 #               drwxrws---        $PHP_USER           ta_www_group      rainbow_grades
 #               drwxrws---        $DAEMON_USER        ta_www_group      lichen/
 create_and_set  u=rwx,g=rxs,o=   "$PHP_USER"        "$ta_www_group"   "$course_dir/submissions"
+create_and_set  u=rwx,g=rwxs,o=  "$DAEMON_USER"     "$ta_www_group"   "$course_dir/submissions_processed"
 create_and_set  u=rwx,g=rxs,o=   "$PHP_USER"        "$ta_www_group"   "$course_dir/forum_attachments"
 create_and_set  u=rwx,g=rxs,o=   "$PHP_USER"        "$ta_www_group"   "$course_dir/annotations"
 create_and_set  u=rwx,g=rxs,o=   "$PHP_USER"        "$ta_www_group"   "$course_dir/config_upload"
@@ -306,7 +309,7 @@ replace_fillin_variables "$course_dir/BUILD_${course}.sh"
 
 
 # copy the config file for TA grading & replace the variables
-cp "${SUBMITTY_INSTALL_DIR}/site/config/course_template.json" "${course_dir}/config/config.json"
+cp "${SUBMITTY_REPOSITORY_DIR}/site/config/course_template.json" "${course_dir}/config/config.json"
 chown "${PHP_USER}:${ta_www_group}" "${course_dir}/config/config.json"
 chmod 660 "${course_dir}/config/config.json"
 replace_fillin_variables "${course_dir}/config/config.json"
@@ -340,10 +343,21 @@ if [[ "$?" -ne "0" ]] ; then
     exit
 fi
 
+source "${SUBMITTY_INSTALL_DIR}/venv/bin/activate"
+
 python3 "${SUBMITTY_REPOSITORY_DIR}/migration/run_migrator.py" -e course --course "${semester}" "${course}" migrate --initial
 if [[ $? -ne "0" ]] ; then
     PGPASSWORD=${DATABASE_PASS} psql ${CONN_STRING} -d submitty -c "DELETE FROM courses WHERE term='${semester}' AND course='${course}';"
     echo "ERROR: Failed to create tables within database ${DATABASE_NAME}"
+    exit
+fi
+
+PGPASSWORD=${DATABASE_PASS} psql ${CONN_STRING} -d ${DATABASE_NAME} -c "INSERT INTO categories_list (category_desc, rank, visible_date) VALUES ('General Questions', 0, NULL);
+INSERT INTO categories_list (category_desc, rank, visible_date) VALUES ('Homework Help', 1, NULL);
+INSERT INTO categories_list (category_desc, rank, visible_date) VALUES ('Quizzes', 2, NULL);
+INSERT INTO categories_list (category_desc, rank, visible_date) VALUES ('Tests', 3, NULL);"
+if [[ "$?" -ne "0" ]] ; then
+    echo "ERROR: Failed create default discussion forum categories."
     exit
 fi
 

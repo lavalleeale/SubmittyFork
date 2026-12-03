@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!__INSTALL__FILLIN__SUBMITTY_INSTALL_DIR__/venv/bin/python3
 
 """
 Use this script to add a user to courses. By default, the user
@@ -10,29 +10,36 @@ import argparse
 import json
 from os import path
 import sys
-from sqlalchemy import create_engine, MetaData, Table, bindparam, and_
+from sqlalchemy import create_engine, MetaData, Table, bindparam, and_, insert, select, update
 
 from submitty_utils import db_utils
 
-CONFIG_PATH = path.join(path.dirname(path.realpath(__file__)), '..', 'config')
-with open(path.join(CONFIG_PATH, 'database.json')) as open_file:
+CONFIG_PATH = path.join(path.dirname(path.realpath(__file__)), "..", "config")
+with open(path.join(CONFIG_PATH, "database.json")) as open_file:
     DATABASE_DETAILS = json.load(open_file)
-DATABASE_HOST = DATABASE_DETAILS['database_host']
-DATABASE_PORT = DATABASE_DETAILS['database_port']
-DATABASE_USER = DATABASE_DETAILS['database_user']
-DATABASE_PASS = DATABASE_DETAILS['database_password']
+DATABASE_HOST = DATABASE_DETAILS["database_host"]
+DATABASE_PORT = DATABASE_DETAILS["database_port"]
+DATABASE_USER = DATABASE_DETAILS["database_user"]
+DATABASE_PASS = DATABASE_DETAILS["database_password"]
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description='Adds a user to courses')
+    parser = argparse.ArgumentParser(description="Adds a user to courses")
 
-    parser.add_argument('user_id', help='user_id of the user to create')
-    parser.add_argument('semester', help='semester of the course')
-    parser.add_argument('course', help='title of the course')
-    parser.add_argument('registration_section', nargs='?', default=None,
-                        help='registration section that the user is added into')
-    parser.add_argument('--user_group', default=1,
-                        help='group the user belongs to 1:Instructor 2:Full Access Grader 3:Limited Access Grader 4:Student')
+    parser.add_argument("user_id", help="user_id of the user to create")
+    parser.add_argument("semester", help="semester of the course")
+    parser.add_argument("course", help="title of the course")
+    parser.add_argument(
+        "registration_section",
+        nargs="?",
+        default=None,
+        help="registration section that the user is added into",
+    )
+    parser.add_argument(
+        "--user_group",
+        default=1,
+        help="group the user belongs to 1:Instructor 2:Full Access Grader 3:Limited Access Grader 4:Student",
+    )
 
     return parser.parse_args()
 
@@ -55,62 +62,64 @@ def main():
 
     engine = create_engine(conn_str)
     connection = engine.connect()
-    metadata = MetaData(bind=engine)
-    users_table = Table('users', metadata, autoload=True)
-    select = users_table.select().where(users_table.c.user_id == bindparam('user_id'))
-    user = connection.execute(select, user_id=user_id).fetchone()
+    metadata = MetaData()
+    users_table = Table("users", metadata, autoload_with=engine)
+    select_query = select(users_table).where(users_table.c.user_id == bindparam("user_id"))
+    user = connection.execute(select_query, {"user_id": user_id}).fetchone()
     if user is None:
         print("User does not exist.", file=sys.stderr)
         return False
 
-    courses_table = Table('courses', metadata, autoload=True)
+    courses_table = Table("courses", metadata, autoload_with=engine)
     if registration_section and not registration_section.isdigit():
         registration_section = None
-    select = courses_table.select().where(and_(
-        courses_table.c.term == bindparam('term'),
-        courses_table.c.course == bindparam('course')
-    ))
-    row = connection.execute(select, term=semester, course=course).fetchone()
+    select_query = select(courses_table).where(
+        and_(
+            courses_table.c.term == bindparam("term"), courses_table.c.course == bindparam("course")
+        )
+    )
+    row = connection.execute(select_query, {"term": semester, "course": course}).fetchone()
     # course does not exist, so just skip this argument
     if row is None:
         print("Course does not exist.", file=sys.stderr)
         return False
 
-    courses_u_table = Table('courses_users', metadata, autoload=True)
-    select = courses_u_table.select().where(and_(
+    courses_u_table = Table("courses_users", metadata, autoload_with=engine)
+    select_query = select(courses_u_table).where(
         and_(
-            courses_u_table.c.term == bindparam('term'),
-            courses_u_table.c.course == bindparam('course')
-        ),
-        courses_u_table.c.user_id == bindparam('user_id')
-    ))
+            and_(
+                courses_u_table.c.term == bindparam("term"),
+                courses_u_table.c.course == bindparam("course"),
+            ),
+            courses_u_table.c.user_id == bindparam("user_id"),
+        )
+    )
     row = connection.execute(
-        select,
-        term=semester,
-        course=course,
-        user_id=user_id
+        select_query, {"term": semester, "course": course, "user_id": user_id}
     ).fetchone()
     # does this user have a row in courses_users for this semester and course?
     if row is None:
-        query = courses_u_table.insert()
         connection.execute(
-            query,
-            user_id=user_id,
-            term=semester,
-            course=course,
-            user_group=user_group,
-            registration_section=registration_section
+            insert(courses_u_table).values(
+                user_id=user_id,
+                term=semester,
+                course=course,
+                user_group=user_group,
+                registration_section=registration_section,
+            )
         )
     else:
-        query = courses_u_table.update(values={
-            courses_u_table.c.registration_section: bindparam('registration_section')
-        }).where(courses_u_table.c.user_id == bindparam('b_user_id'))
-        connection.execute(
-            query,
-            b_user_id=user_id,
-            registration_section=registration_section
+        query = (
+            update(courses_u_table)
+            .where(courses_u_table.c.user_id == bindparam("b_user_id"))
+            .values(registration_section=bindparam("registration_section"))
         )
 
+        connection.execute(
+            query, {"b_user_id": user_id, "registration_section": registration_section}
+        )
+    connection.commit()
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

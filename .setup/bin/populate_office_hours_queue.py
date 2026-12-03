@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
-from sqlalchemy import create_engine, Table, MetaData, select, update, insert
+from sqlalchemy import create_engine, Table, MetaData, select, update, insert, text
 import random
 import os
 from datetime import datetime, timedelta
@@ -12,14 +12,19 @@ import json
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Populates Office Hours Queue of the sample course in the current semester. "
-                    "It will read in configuration information from .setup/submitty_conf.json "
-                    "and populate any queue that is open in the sample course."
-                    "Run Python3 .setup/bin/populate_office_hours_queue.py  or"
-                    "Python3 .setup/bin/populate_office_hours_queue.py --random_seed"
+        "It will read in configuration information from .setup/submitty_conf.json "
+        "and populate any queue that is open in the sample course."
+        "Run Python3 .setup/bin/populate_office_hours_queue.py  or"
+        "Python3 .setup/bin/populate_office_hours_queue.py --random_seed"
     )
-    parser.add_argument("--random_seed", action="store_const", dest="seed",
-                        help="when this flag is present, the script will use a random seed instead",
-                        const=random.random(), default=334)
+    parser.add_argument(
+        "--random_seed",
+        action="store_const",
+        dest="seed",
+        help="when this flag is present, the script will use a random seed instead",
+        const=random.random(),
+        default=334,
+    )
     return parser.parse_args()
 
 
@@ -43,16 +48,17 @@ def main():
     DB_PASS = settings["database_password"]
 
     engine = create_engine(
-        f"postgresql:///{database}?host={DB_HOST}&port={DB_PORT}&user={DB_USER}&password={DB_PASS}")
+        f"postgresql:///{database}?host={DB_HOST}&port={DB_PORT}&user={DB_USER}&password={DB_PASS}"
+    )
     conn = engine.connect()
-    metadata = MetaData(bind=engine)
-    queues_table = Table("queue_settings", metadata, autoload=True)
-    queue_entries_table = Table("queue", metadata, autoload=True)
-    users_table = Table("users", metadata, autoload=True)
+    metadata = MetaData()
+    queues_table = Table("queue_settings", metadata, autoload_with=engine)
+    queue_entries_table = Table("queue", metadata, autoload_with=engine)
+    users_table = Table("users", metadata, autoload_with=engine)
 
     # Find all queues in course
     res = conn.execute(select(queues_table))
-    queues_lookup = {x["code"]: x for x in res}
+    queues_lookup = {x["code"]: x for x in res.mappings()}
     res.close()
 
     # finds all open queues
@@ -64,14 +70,16 @@ def main():
 
     # Find all students in class
     res = conn.execute(select(users_table))
-    all_users = res.fetchall()
+    all_users = res.mappings().all()
     res.close()
 
     # Find all ids of students and graders
     all_student_ids = [
-        x['user_id'] for x in all_users if x['user_group'] == 4 and
-        x['registration_section'] is not None]
-    all_grader_ids = [x['user_id'] for x in all_users if x['user_group'] < 4]
+        x["user_id"]
+        for x in all_users
+        if x["user_group"] == 4 and x["registration_section"] is not None
+    ]
+    all_grader_ids = [x["user_id"] for x in all_users if x["user_group"] < 4]
 
     # create a lookup table from user id to name
     name_lookup = dict()
@@ -96,8 +104,9 @@ def main():
     # For those who are being helped, they will finish getting helped
     # Otherwise, they will get either emptied or removed
     res = conn.execute(
-        select(queue_entries_table).where(queue_entries_table.c.current_state != "done"))
-    tmp = res.fetchall()
+        select(queue_entries_table).where(queue_entries_table.c.current_state != "done")
+    )
+    tmp = res.mappings().all()
     res.close()
     for row in tmp:
         update_dict = dict()
@@ -113,9 +122,11 @@ def main():
         update_query = update(queue_entries_table)
         update_query = update_query.values(update_dict)
         update_query = update_query.where(
-            (queue_entries_table.c.user_id == row["user_id"]) &
-            (queue_entries_table.c.time_in == row["time_in"]))
+            (queue_entries_table.c.user_id == row["user_id"])
+            & (queue_entries_table.c.time_in == row["time_in"])
+        )
         conn.execute(update_query)
+    conn.commit()
 
     # Hardcoding options that we could use
     queue_current_states = ["done", "being_helped", "waiting"]
@@ -189,11 +200,15 @@ def main():
         else:
             queue_entry["contact_info"] = None
 
-        res = conn.execute(f"SELECT max(time_in) FROM queue WHERE user_id = \
+        res = conn.execute(
+            text(
+                f"SELECT max(time_in) FROM queue WHERE user_id = \
             '{queue_entry['user_id']}' AND UPPER(TRIM(queue_code)) = \
             UPPER(TRIM('{queue_entry['queue_code']}')) AND \
-            (removal_type IN ('helped', 'self_helped') OR help_started_by IS NOT NULL)")
-        queue_entry["last_time_in_queue"] = res.fetchall()[0][0]
+            (removal_type IN ('helped', 'self_helped') OR help_started_by IS NOT NULL)"
+            )
+        )
+        queue_entry["last_time_in_queue"] = res.all()[0][0]
         res.close()
 
         if queue_entry["help_started_by"] is not None:
@@ -214,13 +229,15 @@ def main():
             queue_entry["time_paused"] = random.choice([0, random.randint(0, time_in)])
             if queue_entry["paused"]:
                 queue_entry["time_paused_start"] = datetime.now() - timedelta(
-                    seconds=random.randint(0, queue_entry["time_paused"]))
+                    seconds=random.randint(0, queue_entry["time_paused"])
+                )
             else:
                 queue_entry["time_paused_start"] = None
 
         queue_data.append(queue_entry)
 
     conn.execute(insert(queue_entries_table).values(queue_data))
+    conn.commit()
 
 
 if __name__ == "__main__":

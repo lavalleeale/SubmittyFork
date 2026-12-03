@@ -5,7 +5,6 @@ namespace app\controllers\forum;
 use app\entities\UserEntity;
 use app\libraries\Core;
 use app\libraries\ForumUtils;
-use app\models\Notification;
 use app\controllers\AbstractController;
 use app\libraries\Utils;
 use app\libraries\FileUtils;
@@ -28,9 +27,8 @@ use DateTime;
  *
  * Controller to deal with the submitty home page. Once the user has been authenticated, but before they have
  * selected which course they want to access, they are forwarded to the home page.
- *
- * @Enabled("forum")
  */
+#[Enabled(feature: "forum")]
 class ForumController extends AbstractController {
     /**
      * ForumHomeController constructor.
@@ -55,6 +53,10 @@ class ForumController extends AbstractController {
             $unread_threads = ($_COOKIE['unread_select_value'] === 'true');
         }
         return $unread_threads;
+    }
+
+    private function searchQuery(): string {
+        return $_POST["search_query"] ?? "";
     }
 
     private function getSavedCategoryIds($currentCourse, $category_ids) {
@@ -154,23 +156,24 @@ class ForumController extends AbstractController {
         if (count($_FILES[$file_post]['tmp_name']) > 5) {
             return $this->returnUserContentToPage("Max file upload size is 5. Please try again.", $isThread, $thread_id);
         }
-        $imageCheck = Utils::checkUploadedImageFile($file_post) ? 1 : 0;
-        if ($imageCheck == 0 && !empty($_FILES[$file_post]['tmp_name'])) {
-            return $this->returnUserContentToPage("Invalid file type. Please upload only image files. (PNG, JPG, GIF, BMP...)", $isThread, $thread_id);
+        $attachment_check = Utils::checkUploadedImageOrPdfFile($file_post) ? 1 : 0;
+        if ($attachment_check === 0 && !empty($_FILES[$file_post]['tmp_name'])) {
+            return $this->returnUserContentToPage("Invalid file type. Please upload only image or PDF files.", $isThread, $thread_id);
         }
-        return [$imageCheck];
+        return [$attachment_check];
     }
 
     private function isValidCategories($inputCategoriesIds = -1, $inputCategoriesName = -1) {
-        $rows = $this->core->getQueries()->getCategories();
+        $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+        $categories = $repo->getCategories();
         if (is_array($inputCategoriesIds)) {
             if (count($inputCategoriesIds) < 1) {
                 return false;
             }
             foreach ($inputCategoriesIds as $category_id) {
                 $match_found = false;
-                foreach ($rows as $index => $values) {
-                    if ($values["category_id"] === $category_id) {
+                foreach ($categories as $category) {
+                    if ($category->getId() === $category_id) {
                         $match_found = true;
                         break;
                     }
@@ -186,8 +189,8 @@ class ForumController extends AbstractController {
             }
             foreach ($inputCategoriesName as $category_name) {
                 $match_found = false;
-                foreach ($rows as $index => $values) {
-                    if ($values["category_desc"] === $category_name) {
+                foreach ($categories as $category) {
+                    if ($category->getDescription() === $category_name) {
                         $match_found = true;
                         break;
                     }
@@ -202,18 +205,17 @@ class ForumController extends AbstractController {
 
     private function isCategoryDeletionGood($category_id) {
         // Check if not the last category which exists
-        $rows = $this->core->getQueries()->getCategories();
-        foreach ($rows as $index => $values) {
-            if (((int) $values["category_id"]) !== $category_id) {
+        $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+        $categories = $repo->getCategories();
+        foreach ($categories as $category) {
+            if ($category->getId() !== $category_id) {
                 return true;
             }
         }
         return false;
     }
 
-    /**
-     * @AccessControl(permission="forum.modify_category")
-     */
+    #[AccessControl(permission: "forum.modify_category")]
     #[Route("/courses/{_semester}/{_course}/forum/categories/new", methods: ["POST"])]
     public function addNewCategory($category = []) {
         $result = [];
@@ -253,9 +255,7 @@ class ForumController extends AbstractController {
         return $this->core->getOutput()->renderJsonSuccess($result);
     }
 
-    /**
-     * @AccessControl(permission="forum.modify_category")
-     */
+    #[AccessControl(permission: "forum.modify_category")]
     #[Route("/courses/{_semester}/{_course}/forum/categories/delete", methods: ["POST"])]
     public function deleteCategory() {
         if (!empty($_POST["deleteCategory"])) {
@@ -280,9 +280,7 @@ class ForumController extends AbstractController {
         }
     }
 
-    /**
-     * @AccessControl(permission="forum.modify_category")
-     */
+    #[AccessControl(permission: "forum.modify_category")]
     #[Route("/courses/{_semester}/{_course}/forum/categories/edit", methods: ["POST"])]
     public function editCategory() {
         $category_id = $_POST["category_id"];
@@ -322,16 +320,15 @@ class ForumController extends AbstractController {
         return $this->core->getOutput()->renderJsonSuccess();
     }
 
-    /**
-     * @AccessControl(permission="forum.modify_category")
-     */
+    #[AccessControl(permission: "forum.modify_category")]
     #[Route("/courses/{_semester}/{_course}/forum/categories/reorder", methods: ["POST"])]
     public function reorderCategories() {
-        $rows = $this->core->getQueries()->getCategories();
+        $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+        $categories = $repo->getCategories();
 
         $current_order = [];
-        foreach ($rows as $row) {
-            $current_order[] = (int) $row['category_id'];
+        foreach ($categories as $category) {
+            $current_order[] = $category->getId();
         }
         $new_order = [];
         foreach ($_POST['categorylistitem'] as $item) {
@@ -349,9 +346,7 @@ class ForumController extends AbstractController {
 
     //CODE WILL BE CONSOLIDATED IN FUTURE
 
-    /**
-     * @AccessControl(permission="forum.publish")
-     */
+    #[AccessControl(permission: "forum.publish")]
     #[Route("/courses/{_semester}/{_course}/forum/threads/new", methods: ["POST"])]
     public function publishThread() {
         $markdown = !empty($_POST['markdown_status']);
@@ -392,12 +387,10 @@ class ForumController extends AbstractController {
             $categories_ids[] = (int) $category_id;
         }
         if (strlen($thread_title) === 0 || strlen($thread_post_content) === 0) {
-            $this->core->addErrorMessage("One of the fields was empty or bad. Please re-submit your thread.");
-            $result['next_page'] = $this->core->buildCourseUrl(['forum', 'threads', 'new']);
+            return $this->core->getOutput()->renderJsonFail("One of the fields was empty or bad. Please re-submit your thread.");
         }
         elseif (!$this->isValidCategories($categories_ids)) {
-            $this->core->addErrorMessage("You must select valid categories. Please re-submit your thread.");
-            $result['next_page'] = $this->core->buildCourseUrl(['forum', 'threads', 'new']);
+            return $this->core->getOutput()->renderJsonFail("You must select valid categories. Please re-submit your thread.");
         }
         else {
             $hasGoodAttachment = $this->checkGoodAttachment(true, -1, 'file_input');
@@ -446,29 +439,27 @@ class ForumController extends AbstractController {
                 $metadata = json_encode(['url' => $this->core->buildCourseUrl(['forum', 'threads', $thread_id]), 'thread_id' => $thread_id]);
                 if ($announcement) {
                     // notify on a new announcement
-                    $subject = "New Announcement: " . Notification::textShortner($thread_title);
+                    $subject = "New Announcement: " . $thread_title;
                     $content = "An Instructor or Teaching Assistant made an announcement in:\n" . $full_course_name . "\n\n" . $thread_title . "\n\n" . $thread_post_content;
                     $event = ['component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject];
                     $this->core->getNotificationFactory()->onNewAnnouncement($event);
                 }
                 else {
                     // notify on a new thread
-                    $subject = "New Thread: " . Notification::textShortner($thread_title);
+                    $subject = "New Thread: " . $thread_title;
                     $content = "A new discussion thread was created in:\n" . $full_course_name . "\n\n" . $thread_title . "\n\n" . $thread_post_content;
                     $event = ['component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject];
                     $this->core->getNotificationFactory()->onNewThread($event);
                 }
 
                 $result['next_page'] = $this->core->buildCourseUrl(['forum', 'threads', $thread_id]);
-                 $this->sendSocketMessage(['type' => 'new_thread', 'thread_id' => $thread_id]);
+                $this->sendSocketMessage(['type' => 'new_thread', 'thread_id' => $thread_id]);
             }
         }
         return $this->core->getOutput()->renderJsonSuccess($result);
     }
 
-    /**
-     * @AccessControl(permission="forum.modify_announcement")
-     */
+    #[AccessControl(permission: "forum.modify_announcement")]
     #[Route("/courses/{_semester}/{_course}/forum/make_announcement", methods: ["POST"])]
     public function makeAnnouncement(): JsonResponse {
         if (!isset($_POST['id'])) {
@@ -495,7 +486,7 @@ class ForumController extends AbstractController {
         $metadata = json_encode(['url' => $this->core->buildCourseUrl(['forum', 'threads', $_POST['id']]), 'thread_id' => $_POST['id']]);
 
         $thread_title = $this->core->getQueries()->findThread($_POST['id'])['title'];
-        $subject = "New Announcement: " . Notification::textShortner($thread_title);
+        $subject = "New Announcement: " . $thread_title;
         $content = "An Instructor or Teaching Assistant made an announcement in:\n" . $full_course_name . "\n\n" . $thread_title . "\n\n" . $thread_post_content;
         $event = ['component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject];
         $this->core->getNotificationFactory()->onNewAnnouncement($event);
@@ -505,15 +496,7 @@ class ForumController extends AbstractController {
         return JsonResponse::getSuccessResponse("Announcement successfully queued for sending");
     }
 
-    #[Route("/courses/{_semester}/{_course}/forum/search", methods: ["POST"])]
-    public function search() {
-        $results = $this->core->getQueries()->searchThreads($_POST['search_content']);
-        $this->core->getOutput()->renderOutput('forum\ForumThread', 'searchResult', $results);
-    }
-
-    /**
-     * @AccessControl(permission="forum.publish")
-     */
+    #[AccessControl(permission: "forum.publish")]
     #[Route("/courses/{_semester}/{_course}/forum/posts/new", methods: ["POST"])]
     public function publishPost() {
         $current_user_id = $this->core->getUser()->getId();
@@ -601,10 +584,33 @@ class ForumController extends AbstractController {
 
                 $metadata = json_encode(['url' => $this->core->buildCourseUrl(['forum', 'threads', $thread_id]), 'thread_id' => $thread_id]);
 
-                $subject = "New Reply: " . Notification::textShortner($thread_title);
-                $content = "A new message was posted in:\n" . $full_course_name . "\n\nThread Title: " . $thread_title . "\nPost: " . Notification::textShortner($parent_post_content) . "\n\nNew Reply:\n\n" . $post_content;
-                $event = ['component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject, 'post_id' => $post_id, 'thread_id' => $thread_id];
-                $this->core->getNotificationFactory()->onNewPost($event);
+                $is_reply_announcement = isset($_POST['replyAnnouncement'])
+                    && $_POST['replyAnnouncement'] === 'replyAnnouncement'
+                    && $this->core->getUser()->accessFullGrading();
+
+                if ($is_reply_announcement) {
+                    $repo = $this->core->getCourseEntityManager()->getRepository(\app\entities\forum\Thread::class);
+                    $thread = $repo->findOneBy(['id' => intval($thread_id)]);
+
+                    if ($thread && $thread->isPinned()) {
+                        $subject = "Update to Pinned Thread: " . $thread_title;
+                        $content = "An Instructor or Teaching Assistant posted an important update in:\n" . $full_course_name . "\n\nThread Title: " . $thread_title . "\n\nUpdate:\n\n" . $post_content;
+                        $event = ['component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject, 'post_id' => $post_id, 'thread_id' => $thread_id];
+                        $this->core->getNotificationFactory()->onNewAnnouncement($event);
+
+                        $this->core->getQueries()->setAnnounced($thread_id);
+                    }
+                    else {
+                        $is_reply_announcement = false;
+                    }
+                }
+                else {
+                    $parent_preview = $this->previewText($parent_post_content, 100);
+                    $subject = "New Reply: " . $thread_title;
+                    $content = "A new message was posted in:\n" . $full_course_name . "\n\nThread Title: " . $thread_title . "\n Post:\n" . $parent_preview . "\n\nNew Reply:\n\n" . $post_content;
+                    $event = ['component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject, 'post_id' => $post_id, 'thread_id' => $thread_id];
+                    $this->core->getNotificationFactory()->onNewPost($event);
+                }
 
                 $result['next_page'] = $this->core->buildCourseUrl(['forum', 'threads', $thread_id]) . '?' . http_build_query(['option' => $display_option]);
                 $result['post_id'] = $post_id;
@@ -637,12 +643,25 @@ class ForumController extends AbstractController {
         return $this->core->getOutput()->renderJsonSuccess($result);
     }
 
+    /**
+     * Returns the full text if short, otherwise a preview capped at $limit characters.
+     * Adds "...(truncated)" when truncated.
+     */
+    private function previewText(string $text, int $limit = 300): string {
+        $text = str_replace("\r", "", $text);
+        if (mb_strlen($text, 'UTF-8') <= $limit) {
+            return $text;
+        }
+        return mb_substr($text, 0, $limit, 'UTF-8') . "...(truncated)";
+    }
+
     #[Route("/courses/{_semester}/{_course}/forum/posts/single", methods: ["POST"])]
     public function getSinglePost() {
         $post_id = $_POST['post_id'];
         $repo = $this->core->getCourseEntityManager()->getRepository(Post::class);
         $post = $repo->getPostDetail($post_id);
-        if (is_null($post)) {
+        // Deleted posts are only visible to graders, as in showDeleted()
+        if (is_null($post) || ($post->isDeleted() && !$this->core->getUser()->accessGrading())) {
             return $this->core->getOutput()->renderJsonFail("Invalid post id : {$post_id}");
         }
         $post->setReplyLevel($_POST['reply_level']);
@@ -664,9 +683,7 @@ class ForumController extends AbstractController {
         return $this->core->getOutput()->renderJsonSuccess($result);
     }
 
-    /**
-     * @AccessControl(permission="forum.modify_announcement")
-     */
+    #[AccessControl(permission: "forum.modify_announcement")]
     #[Route("/courses/{_semester}/{_course}/forum/announcements", methods: ["POST"])]
     public function alterAnnouncement(bool $type) {
         $thread_id = $_POST["thread_id"];
@@ -776,14 +793,16 @@ class ForumController extends AbstractController {
         $type = "";
         $full_course_name = $this->core->getFullCourseName();
         $metadata = json_encode(['url' => $this->core->buildCourseUrl(['forum', 'threads', $thread_id]) . '#' . (string) $post_id, 'thread_id' => $thread_id, 'post_id' => $post_id]);
+        $edited_post_preview = $this->previewText($post->getContent());
+        $edited_post_subject_preview = $this->previewText($post->getContent(), 100);
         if ($did_edit_thread) {
-            $subject = "Thread Edited: " . Notification::textShortner($thread->getTitle());
-            $content = "A thread was edited in:\n" . $full_course_name . "\n\nEdited Thread: " . $thread->getTitle() . "\n\nEdited Post: \n\n" . $post->getContent();
+            $subject = "Thread Edited: " . $thread->getTitle();
+            $content = "A thread was edited in:\n" . $full_course_name . "\n\nEdited Thread: " . $thread->getTitle() . "\n\nEdited Post: \n\n" . $edited_post_preview;
             $type = "edit_thread";
         }
         else {
-            $subject = "Post Edited: " . Notification::textShortner($post->getContent());
-            $content = "A message was edited in:\n" . $full_course_name . "\n\nThread Title: " . $thread->getTitle() . "\n\nEdited Post: \n\n" . $post->getContent();
+            $subject = "Post Edited: " . $edited_post_subject_preview;
+            $content = "A message was edited in:\n" . $full_course_name . "\n\nThread Title: " . $thread->getTitle() . "\n\nEdited Post: \n\n" . $edited_post_preview;
             if ($order === 'tree') {
                 ForumUtils::BuildReplyHeirarchy($thread->getFirstPost());
             }
@@ -849,7 +868,7 @@ class ForumController extends AbstractController {
                 }
                 // We want to reload same thread again, in both case (thread/post undelete)
                 $metadata = json_encode(['url' => $this->core->buildCourseUrl(['forum', 'threads', $thread_id]) . '#' . (string) $post_id, 'thread_id' => $thread_id, 'post_id' => $post_id]);
-                $subject = "Restored: " . Notification::textShortner($post->getContent());
+                $subject = "Restored: " . $post->getContent();
                 $content = "In " . $full_course_name . "\n\nThe following post was Restored.\n\nThread: " . $thread->getTitle() . "\n\n" . $post->getContent();
                 $event = ['component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject, 'recipient' => $post->getAuthor()->getId(), 'preference' => 'all_modifications_forum'];
             }
@@ -860,9 +879,14 @@ class ForumController extends AbstractController {
                 $thread->setDeleted(true);
                 $type = "thread";
             }
-            $metadata = json_encode([]);
-            $subject = "Deleted: " . Notification::textShortner($post->getContent());
-            $content = "In " . $full_course_name . "\n\nThread: " . $thread->getTitle() . "\n\nPost:\n" . $post->getContent() . " was deleted.";
+            $metadata = json_encode([
+                'url' => $type === "thread"
+                    ? $this->core->buildCourseUrl(['forum'])
+                    : $this->core->buildCourseUrl(['forum', 'threads', $thread_id]),
+                'thread_id' => $thread_id,
+            ]);
+            $subject = "Deleted: " . $this->previewText($post->getContent(), 100);
+            $content = "In " . $full_course_name . "\n\nThread: " . $thread->getTitle() . "\n\nPost:\n" . $this->previewText($post->getContent()) . " was deleted.";
             $event = [ 'component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject, 'recipient' => $post->getAuthor()->getId(), 'preference' => 'all_modifications_forum'];
             $this->core->getQueries()->removeNotificationsPost($post_id);
             $this->sendSocketMessage(array_merge(
@@ -882,9 +906,7 @@ class ForumController extends AbstractController {
         }
     }
 
-    /**
-     * @AccessControl(permission="forum.merge_thread")
-     */
+    #[AccessControl(permission: "forum.merge_thread")]
     #[Route("/courses/{_semester}/{_course}/forum/threads/merge", methods: ["POST"])]
     public function mergeThread() {
         $current_user_id = $this->core->getUser()->getId();
@@ -915,7 +937,7 @@ class ForumController extends AbstractController {
                 $child_thread_title = $child_thread['title'];
                 $parent_thread_title = $this->core->getQueries()->getThreadTitle($parent_thread_id);
                 $metadata = json_encode(['url' => $this->core->buildCourseUrl(['forum', 'threads', $parent_thread_id]) . '#' . (string) $child_root_post, 'thread_id' => $parent_thread_id, 'post_id' => $child_root_post]);
-                $subject = "Thread Merge: " . Notification::textShortner($child_thread_title);
+                $subject = "Thread Merge: " . $child_thread_title;
                 $content = "Two threads were merged in:\n" . $full_course_name . "\n\nAll messages posted in Merged Thread:\n" . $child_thread_title . "\n\nAre now contained within Parent Thread:\n" . $parent_thread_title;
                 $event = [ 'component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject, 'recipient' => $child_thread_author, 'preference' => 'merge_threads'];
                 $this->core->getNotificationFactory()->onPostModified($event);
@@ -930,9 +952,7 @@ class ForumController extends AbstractController {
         $this->core->redirect($this->core->buildCourseUrl(['forum', 'threads', $thread_id]));
     }
 
-    /**
-     * @AccessControl(permission="forum.merge_thread")
-     */
+    #[AccessControl(permission: "forum.merge_thread")]
     #[Route("/courses/{_semester}/{_course}/forum/posts/split", methods: ["POST"])]
     public function splitThread() {
         $title = $_POST["split_post_input"];
@@ -973,7 +993,7 @@ class ForumController extends AbstractController {
                 $thread_author = $thread['created_by'];
                 $thread_title = $thread['title'];
                 $metadata = json_encode(['url' => $this->core->buildCourseUrl(['forum', 'threads', $thread_id]), 'thread_id' => $thread_id, 'post_id' => $post_id]);
-                $subject = "Post Split: " . Notification::textShortner($thread['title']);
+                $subject = "Post Split: " . $thread['title'];
                 $content = "A post was split in:\n" . $full_course_name . "\n\nAll posts under the split post are now contained within the new thread:\n" . $thread_title;
                 $event = [ 'component' => 'forum', 'metadata' => $metadata, 'content' => $content, 'subject' => $subject, 'recipient' => $thread_author, 'preference' => 'merge_threads'];
                 $this->core->getNotificationFactory()->onPostModified($event);
@@ -1138,13 +1158,24 @@ class ForumController extends AbstractController {
         $categories_ids = array_key_exists('thread_categories', $_POST) && !empty($_POST["thread_categories"]) ? explode("|", $_POST['thread_categories']) : [];
         $thread_status = array_key_exists('thread_status', $_POST) && ($_POST["thread_status"] === "0" || !empty($_POST["thread_status"])) ? explode("|", $_POST['thread_status']) : [];
         $unread_threads = ($_POST["unread_select"] === 'true');
+        $search_query = $this->searchQuery();
         $scroll_down = filter_var($_POST['scroll_down'] ?? "true", FILTER_VALIDATE_BOOLEAN);
 
         $categories_ids = $this->getSavedCategoryIds($currentCourse, $categories_ids);
         $thread_status = $this->getSavedThreadStatus($thread_status);
 
         $repo = $this->core->getCourseEntityManager()->getRepository(Thread::class);
-        $threads = $repo->getAllThreads($categories_ids, $thread_status, $show_deleted, $show_merged_thread, $unread_threads, $current_user, $block_number, $scroll_down);
+        $threads = $repo->getAllThreads(
+            $categories_ids,
+            $search_query,
+            $thread_status,
+            $show_deleted,
+            $show_merged_thread,
+            $unread_threads,
+            $current_user,
+            $block_number,
+            $scroll_down
+        );
         $this->core->getOutput()->renderOutput('forum\ForumThread', 'showAlteredDisplayList', $threads);
         $this->core->getOutput()->useHeader(false);
         $this->core->getOutput()->useFooter(false);
@@ -1186,11 +1217,22 @@ class ForumController extends AbstractController {
         $category_ids = $this->getSavedCategoryIds($currentCourse, []);
         $thread_status = $this->getSavedThreadStatus([]);
         $unread_threads = $this->showUnreadThreads();
+        $search_query = $this->searchQuery();
         $this->core->getOutput()->addBreadcrumb("Discussion Forum");
+        $this->core->authorizeWebSocketToken(['page' => 'discussion_forum']);
 
         $repo = $this->core->getCourseEntityManager()->getRepository(Thread::class);
         $block_number = 0;
-        $threads = $repo->getAllThreads($category_ids, $thread_status, $show_deleted, $show_merged_thread, $unread_threads, $current_user, $block_number);
+        $threads = $repo->getAllThreads(
+            $category_ids,
+            $search_query,
+            $thread_status,
+            $show_deleted,
+            $show_merged_thread,
+            $unread_threads,
+            $current_user,
+            $block_number
+        );
         return $this->core->getOutput()->renderOutput('forum\ForumThread', 'showFullThreadsPage', $threads, $show_deleted, $show_merged_thread, $block_number);
     }
 
@@ -1203,6 +1245,7 @@ class ForumController extends AbstractController {
         $category_ids = $this->getSavedCategoryIds($currentCourse, $category_id);
         $thread_status = $this->getSavedThreadStatus([]);
         $unread_threads = $this->showUnreadThreads();
+        $search_query = $this->searchQuery();
         $show_deleted = $this->showDeleted();
         $show_merged_thread = $this->showMergedThreads($currentCourse);
         $option = 'tree';
@@ -1220,6 +1263,7 @@ class ForumController extends AbstractController {
         }
 
         $this->core->getQueries()->markNotificationAsSeen($user, -2, (string) $thread_id);
+        $this->core->authorizeWebSocketToken(['page' => 'discussion_forum']);
         if ($thread->isMergedThread()) {
             // Redirect merged thread to parent
             $this->core->addSuccessMessage("The requested thread was merged into this thread.");
@@ -1233,7 +1277,16 @@ class ForumController extends AbstractController {
         $merge_thread_options = $repo->getMergeThreadOptions($thread);
 
         $block_number = 0;
-        $threads = $repo->getAllThreads($category_ids, $thread_status, $show_deleted, $show_merged_thread, $unread_threads, $user, $block_number);
+        $threads = $repo->getAllThreads(
+            $category_ids,
+            $search_query,
+            $thread_status,
+            $show_deleted,
+            $show_merged_thread,
+            $unread_threads,
+            $user,
+            $block_number
+        );
         if (!empty($_REQUEST["ajax"])) {
             $this->core->getOutput()->renderTemplate('forum\ForumThread', 'showForumThreads', $user, $thread, $threads, $merge_thread_options, $show_deleted, $show_merged_thread, $option, $block_number, true);
         }
@@ -1257,43 +1310,46 @@ class ForumController extends AbstractController {
 
     #[Route("/courses/{_semester}/{_course}/forum/threads/new", methods: ["GET"])]
     public function showCreateThread() {
-        if (empty($this->core->getQueries()->getCategories())) {
+        $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+        if (count($repo->getCategories()) === 0) {
             $this->core->redirect($this->core->buildCourseUrl(['forum', 'threads']));
             return;
         }
         $this->core->getOutput()->renderOutput('forum\ForumThread', 'createThread', $this->getAllowedCategoryColor());
     }
 
-    /**
-     * @AccessControl(permission="forum.view_modify_category")
-     */
+    #[AccessControl(permission: "forum.view_modify_category")]
     #[Route("/courses/{_semester}/{_course}/forum/categories", methods: ["GET"])]
     public function showCategories() {
         $this->core->getOutput()->renderOutput('forum\ForumThread', 'showCategories', $this->getAllowedCategoryColor());
     }
 
-    /**
-     * @AccessControl(permission="forum.merge_thread")
-     */
+    #[AccessControl(permission: "forum.merge_thread")]
     #[Route("/courses/{_semester}/{_course}/forum/posts/splitinfo", methods: ["POST"])]
     public function getSplitPostInfo() {
         $post_id = $_POST["post_id"];
         $result = $this->core->getQueries()->getPostOldThread($post_id);
-        $result["all_categories_list"] = $this->core->getQueries()->getCategories();
+        $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+        $result["all_categories_list"] = $repo->getCategories();
+        $thread_repo = $this->core->getCourseEntityManager()->getRepository(Thread::class);
         if ($result["merged_thread_id"] == -1) {
             $post = $this->core->getQueries()->getPost($post_id);
-            $result["categories_list"] = $this->core->getQueries()->getCategoriesIdForThread($post["thread_id"]);
+            $thread = $thread_repo->getThreadDetail($post['thread_id']);
+            $result["categories_list"] = $thread->getCategories()->map(function ($x) {
+                return $x->getId();
+            })->toArray();
             $result["title"] = $this->core->getQueries()->getThreadTitle($post["thread_id"]);
         }
         else {
-            $result["categories_list"] = $this->core->getQueries()->getCategoriesIdForThread($result["id"]);
+            $thread = $thread_repo->getThreadDetail($result['id']);
+            $result["categories_list"] = $thread->getCategories()->map(function ($x) {
+                return $x->getId();
+            })->toArray();
         }
         return $this->core->getOutput()->renderJsonSuccess($result);
     }
 
-    /**
-     * @AccessControl(role="LIMITED_ACCESS_GRADER")
-     */
+    #[AccessControl(role: "LIMITED_ACCESS_GRADER")]
     #[Route("/courses/{_semester}/{_course}/forum/posts/history", methods: ["POST"])]
     public function getHistory() {
         $repo = $this->core->getCourseEntityManager()->getRepository(Post::class);
@@ -1414,29 +1470,71 @@ class ForumController extends AbstractController {
         return $this->core->getOutput()->renderJsonFail("Empty edit post content.");
     }
 
+    /**
+     * @param array<string, array<string, mixed>> $users
+     */
+    private function initializeForumStatsUser(array &$users, string $user): void {
+        if (isset($users[$user])) {
+            return;
+        }
+
+        $user_obj = $this->core->getQueries()->getSubmittyUser($user);
+
+        $given_name = htmlspecialchars($user);
+        $family_name = '';
+
+        if ($user_obj !== null) {
+            $given_name = htmlspecialchars($user_obj->getDisplayedGivenName());
+            $family_name = htmlspecialchars($user_obj->getDisplayedFamilyName());
+        }
+
+        $users[$user] = [
+            "given_name" => $given_name,
+            "family_name" => $family_name,
+            "posts" => [],
+            "id" => [],
+            "timestamps" => [],
+            "thread_id" => [],
+            "thread_title" => [],
+            "total_threads" => 0,
+            "num_deleted_posts" => 0,
+            "total_upducks" => 0,
+        ];
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private function getDeletedForumPostCounts(): array {
+        $this->core->getCourseDB()->query("
+            SELECT author_user_id, COUNT(*) AS num_deleted_posts
+            FROM posts
+            WHERE deleted = TRUE
+            GROUP BY author_user_id
+        ");
+
+        $deleted_post_counts = [];
+        foreach ($this->core->getCourseDB()->rows() as $row) {
+            $deleted_post_counts[$row['author_user_id']] = (int) $row['num_deleted_posts'];
+        }
+
+        return $deleted_post_counts;
+    }
+
     // TODO: getPosts() and getUpducks() are single use queries that should be used together to achieve the same effect
+    #[AccessControl(role: "FULL_ACCESS_GRADER")]
     #[Route("/courses/{_semester}/{_course}/forum/stats")]
     public function showStats() {
         $posts = $this->core->getQueries()->getPosts();
         $num_posts = count($posts);
         $upducks = $this->core->getQueries()->getUpDucks();
         $num_users_with_upducks = count($upducks);
+        $deleted_post_counts = $this->getDeletedForumPostCounts();
         $users = [];
         for ($i = 0; $i < $num_posts; $i++) {
             $user = $posts[$i]["author_user_id"];
             $content = $posts[$i]["content"];
-            if (!isset($users[$user])) {
-                $users[$user] = [];
-                $user_obj = $this->core->getQueries()->getSubmittyUser($user);
-                $users[$user]["given_name"] = htmlspecialchars($user_obj->getDisplayedGivenName());
-                $users[$user]["family_name"] = htmlspecialchars($user_obj->getDisplayedFamilyName());
-                $users[$user]["posts"] = [];
-                $users[$user]["id"] = [];
-                $users[$user]["timestamps"] = [];
-                $users[$user]["total_threads"] = 0;
-                $users[$user]["num_deleted_posts"] = count($this->core->getQueries()->getDeletedPostsByUser($user));
-                $users[$user]["total_upducks"] = 0;
-            }
+            $this->initializeForumStatsUser($users, $user);
             if ($posts[$i]["parent_id"] == -1) {
                 $users[$user]["total_threads"]++;
             }
@@ -1448,21 +1546,21 @@ class ForumController extends AbstractController {
         }
         for ($i = 0; $i < $num_users_with_upducks; $i++) {
             $user = $upducks[$i]["user_id"];
-            // user has only upducks and no posts, need to set some information
-            if (!isset($users[$user])) {
-                $user_obj = $this->core->getQueries()->getSubmittyUser($user);
-                $users[$user]["num_deleted_posts"] = count($this->core->getQueries()->getDeletedPostsByUser($user));
-                $users[$user]["given_name"] = htmlspecialchars($user_obj->getDisplayedGivenName());
-                $users[$user]["family_name"] = htmlspecialchars($user_obj->getDisplayedFamilyName());
-                $users[$user]["total_threads"] = 0;
-            }
+            $this->initializeForumStatsUser($users, $user);
             $users[$user]["total_upducks"] = $upducks[$i]["upducks"];
         }
+
+        foreach ($deleted_post_counts as $user => $num_deleted_posts) {
+            $this->initializeForumStatsUser($users, $user);
+            $users[$user]["num_deleted_posts"] = $num_deleted_posts;
+        }
+
         ksort($users);
         $this->core->getOutput()->renderOutput('forum\ForumThread', 'statPage', $users);
     }
 
     #[Route("/courses/{_semester}/{_course}/posts/likes", methods: ["POST"])]
+    #[Route("/api/courses/{_semester}/{_course}/posts/likes", methods: ["POST"])]
     public function toggleLike(): JsonResponse {
         $requiredKeys = ['post_id', 'current_user'];
         foreach ($requiredKeys as $key) {
@@ -1527,7 +1625,13 @@ class ForumController extends AbstractController {
      */
     private function sendSocketMessage(array $msg_array): void {
         $msg_array['user_id'] = $this->core->getUser()->getId();
-        $msg_array['page'] = $this->core->getConfig()->getTerm() . '-' . $this->core->getConfig()->getCourse() . "-discussion_forum";
+        $params = [
+            'page' => 'discussion_forum',
+            'term' => $this->core->getConfig()->getTerm(),
+            'course' => $this->core->getConfig()->getCourse(),
+        ];
+        $msg_array['page'] = Utils::buildWebSocketPageIdentifier($params);
+
         try {
             $client = new Client($this->core);
             $client->json_send($msg_array);

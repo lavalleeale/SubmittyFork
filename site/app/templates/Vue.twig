@@ -1,4 +1,5 @@
-{% set id = random() %}
+{# make sure edits are made in both site/public/templates/misc/Vue.twig and site/app/templates/Vue.twig #}
+{% set id = uniqid() %}
 <div
     id="vue-{{ id }}"
     class="{{ class is defined ? class }}"
@@ -8,7 +9,16 @@
 <script>
     window.submitty.render(
         "#vue-{{ id }}",
-        "{{ component }}",
-        {{ args | default({}) | json_encode() | raw() }}
+        "{{ type }}",
+        "{{ name }}",
+        {{ args | default({}) | json_encode() | raw() }},
+        {{ events | default({}) | json_encode() | raw() }}
+    );
+    document.getElementById("vue-{{ id }}").reRender = (newArgs) => window.submitty.render(
+        "#vue-{{ id }}",
+        "{{ type }}",
+        "{{ name }}",
+        newArgs,
+        {{ events | default({}) | json_encode() | raw() }}
     );
 </script>

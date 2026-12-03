@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 ########################################################################
 
 # These variables specify the version of these dependencies that we
@@ -6,18 +7,13 @@
 
 # SUBMITTY REPOS
 export AnalysisTools_Version=v22.03.00
-export AnalysisToolsTS_Version=v23.10.00
-export Lichen_Version=v23.09.00
-export RainbowGrades_Version=v24.12.00
-export Tutorial_Version=v25.06.01
+export AnalysisToolsTS_Version=v26.04.00
+export Lichen_Version=v26.04.01
+export RainbowGrades_Version=v26.07.05
+export Tutorial_Version=v26.07.00
+export SubmittyCLI_Version=v26.07.01
 export SysadminTools_Version=v25.01.00
 export Localization_Version=v23.08.02
 
-# JAVA
-export JUNIT_VERSION=4.12
-export HAMCREST_VERSION=1.3
-export JACOCO_VERSION=0.8.0
-
-# DR. MEMORY
-export DRMEMORY_TAG=release_2.6.0
-export DRMEMORY_VERSION=2.6.0
+# THIRD PARTY LIBRARIES
+export nlohmann_json_Version=v3.12.0

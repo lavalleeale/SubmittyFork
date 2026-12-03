@@ -185,7 +185,7 @@ function restoreNotebookFromLocal() {
             old_answers_list.style.marginLeft = '3em';
             for (const i in not_found) {
                 const answer_text = document.createElement('li');
-                answer_text.innerHTML = not_found[i];
+                answer_text.innerText = not_found[i];
                 old_answers_list.appendChild(answer_text);
             }
             old_answers_div.appendChild(old_answers_list);
@@ -307,6 +307,7 @@ $(document).ready(() => {
         const button_action = items[3];
         const field_id = `#short_answer_${index_num}`;
 
+        // eslint-disable-next-line no-useless-assignment
         let data_to_set = '';
 
         // Collect data from the data-* attribute of the text box

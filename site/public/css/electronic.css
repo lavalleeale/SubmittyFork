@@ -46,6 +46,8 @@ aside {
 #bar_wrapper {
     box-sizing: content-box;
     padding: 6px 0;
+    display: flex;
+    align-items: center;
 }
 
 /* stylelint-disable-next-line selector-id-pattern */
@@ -138,22 +140,6 @@ aside {
     cursor: pointer;
 }
 
-#fullscreen-btn-cont.active {
-    background: var(--subheading-underscore-grey);
-}
-
-#fullscreen-btn-cont.active i.fa-compress,
-#fullscreen-btn-cont i.fa-expand {
-    display: inline-block;
-}
-
-/* stylelint-disable-next-line no-descending-specificity */
-#fullscreen-btn-cont.active i.fa-expand,
-/* stylelint-disable-next-line no-descending-specificity */
-#fullscreen-btn-cont i.fa-compress {
-    display: none;
-}
-
 /* stylelint-disable-next-line no-descending-specificity */
 #two-panel-exchange-btn {
     display: none;
@@ -172,12 +158,16 @@ button > i.fas:hover {
 }
 
 :root {
+    /* stylelint-disable-next-line color-named */
     --default-border-color: black;
+    /* stylelint-disable-next-line color-named */
     --default-box-shadow: 1px 1px 2px black;
 }
 
 [data-black_mode="black"][data-theme="dark"] {
+    /* stylelint-disable-next-line color-named */
     --default-border-color: grey;
+    /* stylelint-disable-next-line color-named */
     --default-box-shadow: 1px 1px 2px grey;
 }
 
@@ -188,6 +178,11 @@ button > i.fas:hover {
     border: 2px solid var(--default-border-color);
     border-radius: 5px;
     box-shadow: var(--default-box-shadow);
+}
+
+.gradeable .peer-version-conflict .indicator,
+.gradeable .peer-version-conflict .indicator i {
+    color: inherit;
 }
 
 #prev-student-navlink i,
@@ -362,7 +357,7 @@ progress::-webkit-progress-value {
 
 /* stylelint-disable-next-line selector-id-pattern */
 #peer_info_btn {
-    border: 2px solid var(--standard-plum-purple);
+    border: 2px solid var(--standard-mediumorchid);
 }
 
 /* stylelint-disable selector-id-pattern */
@@ -370,7 +365,7 @@ progress::-webkit-progress-value {
 #peer_info_btn.active,
 #peer_info_select option:hover,
 #peer_info_select option:focus {
-    background: var(--standard-plum-purple);
+    background: var(--standard-mediumorchid);
 }
 /* stylelint-enable selector-id-pattern */
 
@@ -554,6 +549,7 @@ progress::-webkit-progress-value {
 }
 
 .panel-instructions {
+    /* stylelint-disable-next-line color-named */
     color: dimgray;
     position: absolute;
     top: 50%;
@@ -563,10 +559,13 @@ progress::-webkit-progress-value {
 
 #grading-panel-student-name {
     position: absolute;
+    top: 0;
+    left: 0;
     overflow-y: auto;
     border-right: 1px solid var(--standard-light-medium-gray);
-    left: 5px;
-    top: 5px;
+    padding: 5px 10px 5px 5px;
+    flex-shrink: 0;
+    max-height: 85px;
 }
 
 #grading-scroll-message {
@@ -604,6 +603,7 @@ progress::-webkit-progress-value {
 /* stylelint-disable-next-line selector-id-pattern, selector-class-pattern */
 #grading_rubric.rubric_panel {
     border: 5px solid var(--standard-dark-mint-green);
+    scroll-padding-top: 120px;
 }
 
 /* stylelint-disable-next-line selector-id-pattern, selector-class-pattern */
@@ -623,7 +623,7 @@ progress::-webkit-progress-value {
 
 /* stylelint-disable-next-line selector-id-pattern, selector-class-pattern */
 #peer_info.rubric_panel {
-    border: 5px solid var(--standard-plum-purple);
+    border: 5px solid var(--standard-mediumorchid);
 }
 
 /* stylelint-disable-next-line selector-class-pattern, no-duplicate-selectors */
@@ -634,6 +634,14 @@ progress::-webkit-progress-value {
     overflow: auto;
     height: 100%;
     opacity: 0.95;
+}
+
+.rubric-header-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background-color: var(--standard-pale-blue-gray);
+    padding: 5px 0;
 }
 
 .sol-textbox-cont {
@@ -753,8 +761,8 @@ progress::-webkit-progress-value {
 }
 
 .icon-selected.fa-users {
-    box-shadow: 0 0 3px 3px var(--standard-plum-purple);
-    background-color: var(--standard-plum-purple);
+    box-shadow: 0 0 3px 3px var(--standard-mediumorchid);
+    background-color: var(--standard-mediumorchid);
 }
 
 /* stylelint-disable-next-line selector-class-pattern */
@@ -825,6 +833,7 @@ progress::-webkit-progress-value {
 }
 
 .file-viewer a:hover {
+    /* stylelint-disable-next-line color-no-hex */
     color: #6db7ff;
     text-decoration: none;
 }
@@ -1051,8 +1060,16 @@ tr.is_publish {
     cursor: default;
 }
 
+.gradeable .component .peer-component-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    font-size: 20px;
+}
+
 .gradeable .peer-border {
-    border: 3px solid var(--standard-plum-purple);
+    border: 3px solid var(--standard-mediumorchid);
 }
 
 .gradeable .component .badge-container.edit-mode {
@@ -1063,6 +1080,130 @@ tr.is_publish {
     color: var(--error-alert-dark-red);
     font-weight: bold;
     font-size: medium;
+}
+
+.gradeable .peer-version-warning {
+    margin: 5px 15px;
+}
+
+.gradeable .peer-version-conflict {
+    color: var(--error-alert-dark-red);
+    border-left: 2px solid var(--error-alert-dark-red);
+    border-right: 2px solid var(--error-alert-dark-red);
+}
+
+.gradeable .peer-version-conflict-top {
+    border-top: 2px solid var(--error-alert-dark-red);
+}
+
+.gradeable .peer-version-conflict-bottom {
+    border-bottom: 2px solid var(--error-alert-dark-red);
+}
+
+/* Peer marks table: Points and Title stay pinned on the left, the peer graders scroll sideways */
+.gradeable .peer-table-scroll {
+    overflow-x: auto;
+    max-width: 100%;
+}
+
+.gradeable #peer-grading-table {
+    --peer-points-width: 3.5em;
+    --peer-title-width: 10em;
+    --peer-grader-min-width: 4em;
+    --peer-grader-max-width: 9em;
+    --peer-row-line: var(--standard-light-gray);
+
+    width: 100%;
+
+    /* Separate (not collapsed) borders: a collapsed border is painted over the pinned columns
+       when the table is scrolled, so a version conflict outline would show through them. */
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.gradeable #peer-grading-table th,
+.gradeable #peer-grading-table td {
+    padding: 0.4em 0.3em;
+    vertical-align: middle;
+    text-align: center;
+    box-shadow: inset 0 -1px 0 var(--peer-row-line);
+}
+
+.gradeable #peer-grading-table thead th {
+    box-shadow: inset 0 -2px 0 var(--standard-medium-gray);
+}
+
+.gradeable #peer-grading-table .peer-table-points,
+.gradeable #peer-grading-table .peer-table-title {
+    position: sticky;
+    z-index: 1;
+    background-color: var(--default-white);
+}
+
+.gradeable #peer-grading-table .peer-table-points {
+    left: 0;
+    width: var(--peer-points-width);
+    min-width: var(--peer-points-width);
+    max-width: var(--peer-points-width);
+}
+
+/* details.css numbers the first cell of every table row on this page; not wanted in this table */
+.gradeable #peer-grading-table .peer-table-points::after {
+    content: none;
+}
+
+.gradeable #peer-grading-table .peer-table-title {
+    left: var(--peer-points-width);
+    min-width: var(--peer-title-width);
+    text-align: left;
+    overflow-wrap: anywhere;
+    box-shadow:
+        inset -2px 0 0 var(--peer-row-line),
+        inset 0 -1px 0 var(--peer-row-line);
+}
+
+.gradeable #peer-grading-table thead .peer-table-title {
+    box-shadow:
+        inset -2px 0 0 var(--peer-row-line),
+        inset 0 -2px 0 var(--standard-medium-gray);
+}
+
+/* Each peer column is as wide as its username, within limits. A very long username is
+   cut short with "..." (the full name is in the title attribute). */
+.gradeable #peer-grading-table .peer-table-header {
+    min-width: var(--peer-grader-min-width);
+}
+
+.gradeable #peer-grading-table .peer-table-name {
+    display: block;
+    max-width: var(--peer-grader-max-width);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.peer-edit-marks-list {
+    clear: both;
+}
+
+.peer-edit-version-warning {
+    color: var(--error-alert-dark-red);
+    font-weight: bold;
+    clear: both;
+}
+
+.peer-edit-components {
+    margin-top: 15px;
+}
+
+.peer-edit-component:not(:last-child) {
+    margin-bottom: 15px;
+}
+
+.peer-component-save-status {
+    margin-left: 5px;
+    color: var(--standard-dark-green);
+    font-weight: bold;
 }
 
 .gradeable .graded-by {
@@ -1378,43 +1519,6 @@ tr.is_publish {
     justify-content: center;
 }
 
-/* Mark conflict popup */
-
-#mark-conflict-popup div.mark-conflict-row {
-    margin-top: 5px;
-    margin-bottom: 5px;
-}
-
-#mark-conflict-popup .mark-conflict-row span {
-    padding: 3px;
-    border-width: 2px;
-    margin: 0;
-    display: inline-flex;
-    align-items: center;
-}
-
-#mark-conflict-popup .mark-conflict-row .button-container {
-    width: 150px;
-}
-
-#mark-conflict-popup .mark-conflict-row .button-container input {
-    width: 100%;
-}
-
-#mark-conflict-popup .mark-conflict-row.mark-resolved,
-#mark-conflict-popup .mark-conflict-row.hidden {
-    display: none;
-}
-
-#mark-conflict-popup .conflict-resolve-progress {
-    width: fit-content;
-    margin: 0 auto;
-}
-
-#mark-conflict-popup .mark-conflict-container {
-    margin-top: 25px;
-}
-
 /* stylelint-disable-next-line selector-id-pattern, selector-class-pattern */
 #discussion_browser.rubric_panel {
     border: 5px solid var(--standard-light-seafoam);
@@ -1428,18 +1532,31 @@ tr.is_publish {
     padding-left: 10px;
 }
 
+/* Gives #file-view a definite height to fill */
+.submission-browser-body {
+    height: 100%;
+}
+
+/* The header stays put while #file-content scrolls below it */
+#file-view,
+#notebook-file-view {
+    flex-direction: column;
+}
+
 #file-view {
     height: 100%;
     width: 100%;
+    overflow: hidden;
 }
 
 .sticky-file-info {
-    position: absolute;
-    right: 5px;
-    left: 5px;
+    position: sticky;
+    top: 0;
+    margin: 0 5px;
     background-color: var(--standard-pale-blue-gray);
     padding: 10px 15px 0;
     z-index: 30;
+    flex: 0 0 auto;
 }
 
 #image-rotate-icons-bar,
@@ -1448,9 +1565,36 @@ tr.is_publish {
     padding: 0 10px;
 }
 
-#file-content {
-    height: 90%;
+#file-content,
+#notebook-file-content {
+    flex: 1 1 auto;
+    min-height: 0;
     width: 100%;
+    overflow: auto;
+}
+
+@media (max-width: 900px) {
+    /* stylelint-disable-next-line selector-id-pattern, selector-class-pattern */
+    #submission_browser.rubric_panel {
+        overflow-x: hidden;
+    }
+
+    .sticky-file-info .flex-row {
+        flex-wrap: wrap;
+    }
+}
+
+#file-zoom-controls {
+    display: inline-block;
+    margin-left: 24px;
+    position: relative;
+    bottom: 3px;
+}
+
+#file-zoom-controls button {
+    box-shadow: none;
+    border: none;
+    background: none;
 }
 
 /* stylelint-disable-next-line selector-id-pattern */
@@ -1487,9 +1631,9 @@ tr.is_publish {
     display: grid;
     grid-template-columns: repeat(auto-fill, 250px);
     max-width: 83vw;
-    grid-column-gap: 5px;
-    /* stylelint-disable-next-line declaration-block-no-redundant-longhand-properties */
-    grid-row-gap: 5px;
+    column-gap: 5px;
+    /* stylelint-disable-next-line */
+    row-gap: 5px;
 }
 
 .layout-option-item {

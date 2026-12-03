@@ -1,32 +1,74 @@
 import { viewFileFullPanel } from './ta-grading';
-import { openMarkConflictPopup } from './ta-grading-rubric-conflict';
+import { updateVueComponent, unmountVueComponent } from './utils/vue';
 
-/**
- *  Notes: Some variables have 'domElement' in their name, but they may be jquery objects
- */
+declare global {
+    interface Window {
+        reloadGradingRubric: (gradeable_id: string, anon_id: string | undefined) => Promise<void>;
+        showVerifyComponent(graded_component: ComponentGradeInfo | undefined, grader_id: string): boolean;
+        onAddNewMark(me: HTMLElement): Promise<void>;
+        onRestoreMark(me: HTMLElement): void;
+        onDeleteMark(me: HTMLElement): void;
+        onDeleteComponent(me: HTMLElement): Promise<void>;
+        importComponentsFromFile(me: HTMLElement): Promise<void>;
+        onAddComponent(peer: boolean): Promise<void>;
+        onMarkPointsChange(me: HTMLElement): Promise<void>;
+        onGetMarkStats(me: HTMLElement): Promise<void>;
+        onClickComponent(me: HTMLElement, edit_mode?: boolean): Promise<void>;
+        onCancelEditRubricComponent(me: HTMLElement): void;
+        onChangeOverallComment(me: HTMLElement): Promise<void>;
+        onCancelComponent(me: HTMLElement): Promise<void>;
+        onCustomMarkChange(me: HTMLElement): Promise<void>;
+        onToggleMark(me: HTMLElement): Promise<void>;
+        onToggleMarkById(data: { componentId: number; markId: number }): Promise<void>;
+        onToggleCustomMark(me: HTMLElement): Promise<void>;
+        onVerifyAll(me: HTMLElement): Promise<void>;
+        onVerifyComponent(me: HTMLElement): Promise<void>;
+        onClickCountUp(me: HTMLElement): void;
+        onClickCountDown(me: HTMLElement): void;
+        onComponentPointsChange(me: HTMLElement): Promise<void>;
+        onComponentTitleChange(me: HTMLElement): void;
+        onComponentPageNumberChange(me: HTMLElement): void;
+        onMarkPublishChange(me: HTMLElement): void;
+        setPdfPageAssignment(page: number): Promise<void>;
+        reloadPeerRubric(gradeable_id: string, anon_id: string): Promise<void>;
+        open_overall_comment_tab(user: string): void;
+        updateAllComponentVersions(): Promise<void>;
+        closeAllComponents(save_changes: boolean | undefined, edit_mode: boolean | undefined): Promise<void>;
+        reloadInstructorEditRubric(gradeable_id: string, itempool_available: boolean, itempool_options: Record<string, string[]>): Promise<void>;
+        canVerifyGraders(): boolean;
+        isItempoolAvailable(): string;
+        getItempoolOptions(parsed?: boolean): string | Record<string, string[]>;
+        toggleCustomMark(component_id: number): Promise<void>;
+        onToggleEditMode(): Promise<void>;
+        addComponent(peer: boolean): Promise<string | undefined>;
+        deleteComponent(component_id: number): Promise<string | undefined>;
+        addNewMark(component_id: number): Promise<void>;
+        getGradeableId(): string | undefined;
 
-/**
- * Global variables.  Add these very sparingly
- */
+        PDF_PAGE_NONE: number;
+        PDF_PAGE_STUDENT: number;
+        PDF_PAGE_INSTRUCTOR: number;
+        OLD_GRADED_COMPONENT_LIST: Record<number, ComponentGradeInfo>;
+        closeMarkStatsPopup: () => void;
+        onMarkConflictResolve: (detail: { markId: number; resolution: 'dom' | 'server' | 'old-server' }) => Promise<void>;
+        onMarkConflictClose: () => void;
+    }
+}
 
-const GRADED_COMPONENTS_LIST: Record<string, ComponentGradeInfo | undefined> = {};
-const COMPONENT_RUBRIC_LIST: Record<string, Component> = {};
-const ACTIVE_GRADERS_LIST: Record<string, string[]> = {};
-let GRADED_GRADEABLE: GradedGradeable | null = null;
 type Stats = { section_submitter_count: string; total_submitter_count: string; section_graded_component_count: string; total_graded_component_count: string; section_total_component_count: string; total_total_component_count: string; submitter_ids: string[]; submitter_anon_ids: Record<string, string> };
 type Gradeable = {
     id: string;
     precision: number;
     components: Component[];
 };
-export type Component = {
+type Component = {
     id: number; title: string; ta_comment: string; student_comment: string; page: number; lower_clamp: number; default: number; max_value: number; upper_clamp: number; is_itempool_linked: boolean; itempool_option: string; peer: boolean;
     marks: Mark[];
 };
 interface GradedComponent extends Component, ComponentGradeInfo {
     component_id: number;
 }
-export type ComponentGradeInfo = {
+type ComponentGradeInfo = {
     comment: string;
     score: number;
     custom_mark_selected: boolean;
@@ -53,6 +95,7 @@ type MarkConflictInfo = {
     localDeleted: boolean;
 };
 type GradedGradeable = {
+    peer_only_grader: boolean;
     peer_gradeable: boolean;
     user_group: number;
     active_graders: Record<string, string[]>;
@@ -90,6 +133,21 @@ type GradedGradeable = {
     itempool_items: Record<number, string>;
 };
 
+/**
+ *  Notes: Some variables have 'domElement' in their name, but they may be jquery objects
+ */
+
+/**
+ * Global variables.  Add these very sparingly
+ */
+
+const GRADED_COMPONENTS_LIST: Record<string, ComponentGradeInfo | undefined> = {};
+const COMPONENT_RUBRIC_LIST: Record<string, Component> = {};
+const ACTIVE_GRADERS_LIST: Record<string, string[]> = {};
+let GRADED_GRADEABLE: GradedGradeable | null = null;
+// added to prevent double clicks from registering
+const COMPONENT_TOGGLE_IN_PROGRESS: Record<number, boolean> = {};
+
 export type MarkConflicts = Record<number, MarkConflictInfo>;
 
 /**
@@ -105,7 +163,7 @@ const OLD_MARK_LIST: Record<string, Mark[]> = {};
  * Each 'graded_component' has at least properties 'score', 'mark_ids', 'comment'
  * @type {{Object}}
  */
-const OLD_GRADED_COMPONENT_LIST: Record<number, ComponentGradeInfo> = {};
+window.OLD_GRADED_COMPONENT_LIST = {};
 
 /**
  * A number to represent the id of no component
@@ -150,9 +208,8 @@ const COUNT_DIRECTION_DOWN = -1;
  * Pdf Page settings for components
  * @type {int}
  */
-// eslint-disable-next-line no-unused-vars, no-var
+
 window.PDF_PAGE_NONE = 0;
-// eslint-disable-next-line no-var
 window.PDF_PAGE_STUDENT = -1;
 window.PDF_PAGE_INSTRUCTOR = -2;
 
@@ -223,11 +280,12 @@ async function ajaxGetGradeableRubric(gradeable_id: string) {
  * @param {number} upper_clamp
  * @param {boolean} is_itempool_linked
  * @param {string} itempool_option
+ * @param {boolean} peer
  * @async
  * @throws {Error} Throws except when the response returns status 'success'
  * @returns {Object}
  */
-async function ajaxSaveComponent(gradeable_id: string | undefined, component_id: number, title: string | number | string[] | undefined, ta_comment: string | number | string[] | undefined, student_comment: string | number | string[] | undefined, page: number, lower_clamp: number, default_value: number, max_value: number, upper_clamp: number, is_itempool_linked: boolean, itempool_option: string | number | string[] | undefined) {
+async function ajaxSaveComponent(gradeable_id: string | undefined, component_id: number, title: string | number | string[] | undefined, ta_comment: string | number | string[] | undefined, student_comment: string | number | string[] | undefined, page: number, lower_clamp: number, default_value: number, max_value: number, upper_clamp: number, is_itempool_linked: boolean, itempool_option: string | number | string[] | undefined, peer: boolean) {
     let response: Record<string, string> | null;
     try {
         response = await $.ajax({
@@ -248,7 +306,7 @@ async function ajaxSaveComponent(gradeable_id: string | undefined, component_id:
                 upper_clamp: upper_clamp,
                 is_itempool_linked: is_itempool_linked,
                 itempool_option: itempool_option === 'null' ? undefined : itempool_option,
-                peer: false,
+                peer: peer,
             },
         }) as Record<string, string>;
     }
@@ -395,6 +453,7 @@ async function ajaxSaveGradedComponent(gradeable_id: string | undefined, compone
                 custom_message: custom_message,
                 silent_edit: silent_edit,
                 mark_ids: mark_ids,
+                cluster_grading: $('#grading_rubric').attr('data-cluster-grading'),
             },
         }) as Record<string, string | undefined>;
     }
@@ -891,7 +950,6 @@ async function ajaxChangeGradedVersion(gradeable_id: string | undefined, anon_id
         return response.data;
     }
 }
-window.ajaxChangeGradedVersion = ajaxChangeGradedVersion;
 
 /**
  * Gets if the 'verify' button should show up for a component
@@ -929,7 +987,6 @@ window.getGradeableId = getGradeableId;
 export function getAnonId(): string {
     return $('#anon-id').attr('data-anon_id')!;
 }
-window.getAnonId = getAnonId;
 
 /**
  * Gets the id of the grader
@@ -953,7 +1010,7 @@ function isInstructorEditEnabled() {
  * @returns {boolean}
  */
 function canVerifyGraders() {
-    return $('#grader-info').attr('data-can_verify') === 'true';
+    return $('#grader-info').attr('data-can_verify') === '1';
 }
 window.canVerifyGraders = canVerifyGraders;
 
@@ -1008,7 +1065,6 @@ function updateEditModeEnabled() {
  * @return {boolean}
  */
 export function isSilentEditModeEnabled() {
-    // noinspection JSValidateTypes
     return $('#silent-edit-id').is(':checked');
 }
 
@@ -1044,7 +1100,6 @@ function getComponentIdFromDOMElement(me: HTMLElement) {
     }
     return parseInt($(me).parents('.component').attr('data-component_id')!);
 }
-window.getComponentIdFromDOMElement = getComponentIdFromDOMElement;
 
 /**
  * Gets the mark id of a DOM element inside a mark
@@ -1113,7 +1168,7 @@ function getItempoolOptions(parsed = false): string | Record<string, string[]> {
             return isItempoolAvailable() ? JSON.parse($('#gradeable_rubric.electronic_file').attr('data-itempool-options')!) as Record<string, string[]> : {};
         }
         catch {
-            displayErrorMessage('Something went wrong retrieving itempool options');
+            window.displayErrorMessage('Something went wrong retrieving itempool options');
             return {};
         }
     }
@@ -1158,7 +1213,7 @@ function setupSortableMarks(component_id: number) {
 function setupSortableComponents() {
     const componentList = $('#component-list');
     componentList.sortable({
-        update: void onComponentOrderChange,
+        update: () => void onComponentOrderChange(),
         handle: '.reorder-component-container',
     });
     componentList.on('keydown', keyPressHandler);
@@ -1204,6 +1259,7 @@ function setComponentHeaderContents(component_id: number, contents: string | Ele
  * @param {string} contents
  */
 function setTotalScoreBoxContents(contents: string | Element | DocumentFragment | Document | Comment | ((this: HTMLElement, index: number, oldhtml: JQuery.htmlString) => JQuery.htmlString | JQuery.Node)) {
+    // eslint-disable-next-line no-restricted-syntax
     $('#total-score-container').html(contents);
 }
 
@@ -1212,6 +1268,7 @@ function setTotalScoreBoxContents(contents: string | Element | DocumentFragment 
  * @param contents
  */
 function setRubricTotalBoxContents(contents: string | Element | DocumentFragment | Document | Comment | ((this: HTMLElement, index: number, oldhtml: JQuery.htmlString) => JQuery.htmlString | JQuery.Node)) {
+    // eslint-disable-next-line no-restricted-syntax
     $('#rubric-total-container').html(contents);
 }
 
@@ -1250,7 +1307,6 @@ function getAllComponentsFromDOM() {
     });
     return components;
 }
-window.getAllComponentsFromDOM = getAllComponentsFromDOM;
 
 /**
  * Gets the page number assigned to a component
@@ -1273,8 +1329,7 @@ function getComponentPageNumber(component_id: number) {
  * @param {int} component_id
  * @return {Object}
  */
-function getComponentFromDOM(component_id: number):
-Component {
+function getComponentFromDOM(component_id: number): Component {
     const domElement = getComponentJQuery(component_id);
 
     if (isInstructorEditEnabled() && isComponentOpen(component_id)) {
@@ -1299,7 +1354,7 @@ Component {
             marks: getMarkListFromDOM(component_id),
             is_itempool_linked: domElement.find(`#yes-link-item-pool-${component_id}`).is(':checked'),
             itempool_option: domElement.find('select[name="component-itempool"]').val() as string,
-            peer: (domElement.attr('data-peer') === 'true'),
+            peer: domElement.attr('data-peer') === 'true' || domElement.hasClass('peer-component'),
         };
     }
     return {
@@ -1315,7 +1370,7 @@ Component {
         marks: getMarkListFromDOM(component_id),
         is_itempool_linked: domElement.find(`#yes-link-item-pool-${component_id}`).is(':checked'),
         itempool_option: domElement.find('select[name="component-itempool"]').val() as string,
-        peer: (domElement.attr('data-peer') === 'true'),
+        peer: domElement.attr('data-peer') === 'true' || domElement.hasClass('peer-component'),
     };
 }
 
@@ -1403,7 +1458,9 @@ function getGradedComponentFromDOM(component_id: number): ComponentGradeInfo {
         }
     });
 
+    // eslint-disable-next-line no-useless-assignment
     let score = 0.0;
+    // eslint-disable-next-line no-useless-assignment
     let comment = '';
     if (isEditModeEnabled()) {
         const customMarkDOMElement = domElement.find('.custom-mark-data');
@@ -1413,21 +1470,27 @@ function getGradedComponentFromDOM(component_id: number): ComponentGradeInfo {
     }
     else {
         const scoreInput: JQuery<HTMLInputElement> = customMarkContainer.find('input[type=number]');
-        score = parseFloat(scoreInput.val()!);
-        comment = customMarkContainer.find('textarea').val()!;
+        const rawScore = scoreInput.val();
+        const rawComment = customMarkContainer.find('textarea').val();
+        score = rawScore ? parseFloat(rawScore.toString()) : 0.0;
+        if (isNaN(score)) {
+            score = 0.0;
+        }
+        comment = rawComment?.toString() ?? '';
     }
 
-    const dataDOMElement = domElement.find('.graded-component-data');
-    let gradedVersion = dataDOMElement.attr('data-graded_version')!;
+    const dataDOMElement = domElement.find('.graded-component-data, .peer-graded-component-data');
+    let gradedVersion = dataDOMElement.attr('data-graded_version') ?? '';
     if (gradedVersion === '') {
         gradedVersion = getDisplayVersion().toString();
     }
+    const parsedGradedVersion = parseInt(gradedVersion);
     return {
         score: score,
         comment: comment,
         custom_mark_selected: customMarkSelected,
         mark_ids: mark_ids,
-        graded_version: parseInt(gradedVersion),
+        graded_version: Number.isNaN(parsedGradedVersion) ? getDisplayVersion() : parsedGradedVersion,
         grade_time: dataDOMElement.attr('data-grade_time')!,
         grader_id: dataDOMElement.attr('data-grader_id')!,
         verifier_id: dataDOMElement.attr('data-verifier_id')!,
@@ -1449,6 +1512,7 @@ function getScoresFromDOM() {
         auto_grading_earned?: number;
         auto_grading_total?: number;
         auto_grading_complete: boolean;
+        peer_only_grader: boolean;
     } = {
         user_group: GRADED_GRADEABLE!.user_group,
         ta_grading_earned: getTaGradingEarned(),
@@ -1456,6 +1520,7 @@ function getScoresFromDOM() {
         peer_grade_earned: getPeerGradingEarned(),
         peer_total: getPeerGradingTotal(),
         auto_grading_complete: false,
+        peer_only_grader: GRADED_GRADEABLE!.peer_only_grader,
     };
 
     // Then check if auto grading scorse exist before adding them
@@ -1760,42 +1825,182 @@ function toggleDOMCustomMark(component_id: number) {
 }
 
 /**
- * Opens the 'users who got mark' dialog
+ * Computes student links for the mark stats popup.
+ */
+function computeStudentLinks(stats: Stats): { name: string; url: string }[] {
+    const loc = window.location.href.split('?');
+    let base = loc[0];
+    if (base.endsWith('update')) {
+        base = `${base.slice(0, -6)}grading/grade`;
+    }
+    const params = new URLSearchParams(loc[1] ?? '');
+    return stats.submitter_ids.map((id) => {
+        params.set('who_id', stats.submitter_anon_ids[id] ?? id);
+        return { name: id, url: `${base}?${params.toString()}` };
+    });
+}
+
+/**
+ * Reloads the Vue ReceivedMarkForm component with updated mark stats data.
  * @param {string} component_title
  * @param {string} mark_title
  * @param {Object} stats
  */
 function openMarkStatsPopup(component_title: string, mark_title: string, stats: Stats) {
-    const popup = $('#student-marklist-popup');
-
-    popup.find('.question-title').html(component_title);
-    popup.find('.mark-title').html(mark_title);
-    popup.find('.section-submitter-count').html(stats.section_submitter_count);
-    popup.find('.total-submitter-count').html(stats.total_submitter_count);
-    popup.find('.section-graded-component-count').html(stats.section_graded_component_count);
-    popup.find('.total-graded-component-count').html(stats.total_graded_component_count);
-    popup.find('.section-total-component-count').html(stats.section_total_component_count);
-    popup.find('.total-total-component-count').html(stats.total_total_component_count);
-
-    // Create an array of links for each submitter
-    const submitterHtmlElements: string[] = [];
-    const location = window.location.href.split('?');
-    let base_url = location[0];
-    if (base_url.slice(base_url.length - 6) === 'update') {
-        base_url = `${base_url.slice(0, -6)}grading/grade`;
-    }
-    const search_params = new URLSearchParams(location[1]);
-    stats.submitter_ids.forEach((id: string | number) => {
-        search_params.set('who_id', stats.submitter_anon_ids[id] ?? id);
-        submitterHtmlElements.push(`<a href="${base_url}?${search_params.toString()}">${id}</a>`);
-    });
-    popup.find('.student-names').html(submitterHtmlElements.join(', '));
-
-    // Hide all other (potentially) open popups
     $('.popup-form').hide();
 
-    // Open the popup
-    popup.show();
+    const el = document.querySelector('.js-received-mark-form');
+    if (!el) {
+        return;
+    }
+
+    const studentLinks = computeStudentLinks(stats);
+
+    updateVueComponent(el, {
+        show: true,
+        componentTitle: component_title,
+        markTitle: mark_title,
+        stats: stats,
+        studentLinks: studentLinks,
+    });
+}
+
+// Closes the mark stats popup by fully unmounting the Vue app.
+
+window.closeMarkStatsPopup = function () {
+    unmountVueComponent('.js-received-mark-form');
+};
+
+interface MarkConflictPopupState {
+    gradeableId: string | undefined;
+    componentId: number;
+    componentTitle: string;
+    conflicts: MarkConflicts;
+    currentIndex: number;
+    resolve: () => void;
+}
+
+let conflictPopupState: MarkConflictPopupState | null = null;
+
+// Re-renders the MarkConflictPopup Vue component with the current popup state.
+function renderConflictPopup() {
+    if (conflictPopupState === null) {
+        return;
+    }
+    updateVueComponent('.js-mark-conflict-popup', {
+        conflicts: conflictPopupState.conflicts,
+        componentTitle: conflictPopupState.componentTitle,
+        currentIndex: conflictPopupState.currentIndex,
+    });
+}
+
+// Closes the MarkConflictPopup, resolves the waiting promise and hides the
+// popup by re-rendering it with no conflicts.
+function closeConflictPopup() {
+    const state = conflictPopupState;
+    conflictPopupState = null;
+    if (state) {
+        state.resolve();
+    }
+    updateVueComponent('.js-mark-conflict-popup', {
+        conflicts: {},
+        componentTitle: '',
+        currentIndex: 0,
+    });
+}
+
+window.onMarkConflictResolve = async function (detail: { markId: number; resolution: 'dom' | 'server' | 'old-server' }): Promise<void> {
+    const state = conflictPopupState;
+    if (state === null) {
+        return;
+    }
+    const conflict = state.conflicts[detail.markId];
+    if (!conflict) {
+        return;
+    }
+    try {
+        if (detail.resolution === 'dom') {
+            if (conflict.localDeleted) {
+                await ajaxDeleteMark(state.gradeableId, state.componentId, detail.markId);
+            }
+            else if (conflict.serverMark === null) {
+                // The mark was deleted from the server, but we want to keep our
+                // changes, so re-add it.
+                const data = await ajaxAddNewMark(
+                    state.gradeableId,
+                    state.componentId,
+                    conflict.domMark.title!,
+                    conflict.domMark.points,
+                    conflict.domMark.publish,
+                );
+                conflict.domMark.id = data.mark_id;
+            }
+            else {
+                await ajaxSaveMark(
+                    state.gradeableId,
+                    state.componentId,
+                    detail.markId,
+                    conflict.domMark.title!,
+                    conflict.domMark.points,
+                    conflict.domMark.publish,
+                );
+            }
+        }
+        else if (detail.resolution === 'old-server') {
+            const mark = conflict.oldServerMark!;
+            await ajaxSaveMark(
+                state.gradeableId,
+                state.componentId,
+                detail.markId,
+                mark.title!,
+                mark.points,
+                mark.publish,
+            );
+        }
+        // resolution === 'server': accept the server state, no AJAX needed
+    }
+    catch (err) {
+        // Keep the popup open so the user can retry.
+        console.error(`Failed to resolve conflict for mark ${detail.markId}:`, err);
+        return;
+    }
+
+    if (conflictPopupState !== state) {
+        return;
+    }
+
+    // Advance to the next conflict or finish once all conflicts are resolved
+    state.currentIndex++;
+    if (state.currentIndex >= Object.keys(state.conflicts).length) {
+        closeConflictPopup();
+    }
+    else {
+        renderConflictPopup();
+    }
+};
+
+window.onMarkConflictClose = function () {
+    closeConflictPopup();
+};
+
+/**
+ * Shows the MarkConflictPopup Vue component and returns a Promise that resolves
+ * once all conflicts are resolved or the popup is closed.
+ * @param component_id
+ * @param conflictMarks
+ */
+function openMarkConflictPopup(component_id: number, conflictMarks: MarkConflicts): Promise<void> {
+    return new Promise((resolve) => {
+        conflictPopupState = {
+            gradeableId: getGradeableId(),
+            componentId: component_id,
+            componentTitle: getComponentJQuery(component_id).attr('data-title')!,
+            conflicts: conflictMarks,
+            currentIndex: 0,
+            resolve,
+        };
+        renderConflictPopup();
+    });
 }
 
 /**
@@ -1895,7 +2100,7 @@ window.onRestoreMark = function (me: HTMLElement) {
 window.onDeleteComponent = async function (me: HTMLElement) {
     const componentCount = $('.component-container').length;
     if (componentCount === 1) {
-        displayErrorMessage('Cannot delete the only component.');
+        window.displayErrorMessage('Cannot delete the only component.');
         return;
     }
 
@@ -2023,13 +2228,32 @@ window.onGetMarkStats = async function (me: HTMLElement) {
  */
 window.onClickComponent = async function (me: HTMLElement, edit_mode = false) {
     const component_id = getComponentIdFromDOMElement(me);
+
+    if (COMPONENT_TOGGLE_IN_PROGRESS[component_id]) {
+        return;
+    }
+
+    COMPONENT_TOGGLE_IN_PROGRESS[component_id] = true;
+
     try {
+        const wasOpen = isComponentOpen(component_id);
+
+        // Only update component metadata when opening, not when closing
+        if (!wasOpen) {
+            const component = getComponentFromDOM(component_id);
+            component.peer = component.peer || COMPONENT_RUBRIC_LIST[component_id]?.peer === true;
+            COMPONENT_RUBRIC_LIST[component_id] = component;
+        }
+
         await toggleComponent(component_id, true, edit_mode);
     }
     catch (err) {
         console.error(err);
         setComponentInProgress(component_id, false);
         alert(`Error opening/closing component! ${(err as Error).message}`);
+    }
+    finally {
+        COMPONENT_TOGGLE_IN_PROGRESS[component_id] = false;
     }
 };
 
@@ -2123,6 +2347,18 @@ window.onToggleMark = async function (me: HTMLElement) {
     }
 };
 
+// Called via events bridge from MarkSelector.vue's 'toggle-mark' emit
+// Receives structured data instead of a DOM element to derive IDs from
+window.onToggleMarkById = async function (data: { componentId: number; markId: number }) {
+    try {
+        await toggleCommonMark(data.componentId, data.markId);
+    }
+    catch (err) {
+        console.error(err);
+        alert(`Error toggling mark! ${(err as Error).message}`);
+    }
+};
+
 /**
  * Called when one of the custom mark fields changes
  * @param me DOM Element of one of the custom mark's elements
@@ -2194,6 +2430,7 @@ window.onVerifyAll = async function () {
 export async function onToggleEditMode() {
     // Get the open components so we know which one to open once they're all saved
     const open_component_ids = getOpenComponentIds();
+    // eslint-disable-next-line no-useless-assignment
     let reopen_component_id = NO_COMPONENT_ID;
 
     // This prevents multiple sequential toggles from screwing things up
@@ -2217,7 +2454,7 @@ export async function onToggleEditMode() {
         alert(`Error saving component! ${(err as Error).message}`);
     }
     try {
-    // Once components are saved, reload the component in edit mode
+        // Once components are saved, reload the component in edit mode
         updateEditModeEnabled();
         if (reopen_component_id !== NO_COMPONENT_ID) {
             await reloadGradingComponent(reopen_component_id, isEditModeEnabled(), true);
@@ -2464,7 +2701,6 @@ function loadComponentData(gradeable: Gradeable, graded_gradeable: typeof GRADED
     for (const component of gradeable.components) {
         COMPONENT_RUBRIC_LIST[component.id] = component;
         if (graded_gradeable!.active_graders[component.id]) {
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
             ACTIVE_GRADERS_LIST[component.id] = graded_gradeable!.active_graders[component.id].map((grader, index) => {
                 const graderAge = window.luxon.DateTime.fromISO(graded_gradeable!.active_graders_timestamps[component.id.toString()][index]).toRelative();
                 return `${grader} (${graderAge})`;
@@ -2596,7 +2832,7 @@ async function reloadGradingComponent(component_id: number, editable = false, sh
     COMPONENT_RUBRIC_LIST[component_id] = component;
     const graded_component = await ajaxGetGradedComponent(gradeable_id, component_id, getAnonId());
     // Set the global graded component list data for this component to detect changes
-    OLD_GRADED_COMPONENT_LIST[component_id] = graded_component!;
+    window.OLD_GRADED_COMPONENT_LIST[component_id] = graded_component!;
     GRADED_COMPONENTS_LIST[component_id] = graded_component;
     return await injectGradingComponent(component, graded_component!, editable, showMarkList);
 }
@@ -2657,21 +2893,25 @@ export async function toggleComponent(component_id: number, saveChanges: boolean
 
 window.open_overall_comment_tab = function (user: string) {
     const textarea = $(`#overall-comment-${user}`);
-    const comment_root = textarea.closest('.general-comment-entry');
 
     $('#overall-comments').children().hide();
     $('#overall-comment-tabs').children().removeClass('active-btn');
-    comment_root.show();
     $(`#overall-comment-tab-${user}`).addClass('active-btn');
 
-    // if the tab is for the main user of the page
-    if (!textarea.hasClass('markdown-preview')) {
+    if (textarea.hasClass('markdown-preview')) {
+        textarea.show();
+    }
+    else {
+        // Find and show the Vue wrapper containing the textarea
+        $('#overall-comments').children().each(function () {
+            if ($(this).find(`#overall-comment-${user}`).length > 0) {
+                $(this).show();
+            }
+        });
+
         if ($(`#overall-comment-markdown-preview-${user}`).is(':hidden')) {
             textarea.show();
         }
-    }
-    else {
-        textarea.show();
     }
 
     const attachmentsListUser = $(`#attachments-list-${user}`);
@@ -2827,10 +3067,33 @@ async function openComponentGrading(component_id: number) {
         displayAjaxError(err);
         throw err;
     }
-    OLD_GRADED_COMPONENT_LIST[component_id] = GRADED_COMPONENTS_LIST[component_id]!;
-    OLD_MARK_LIST[component_id] = COMPONENT_RUBRIC_LIST[component_id].marks;
+    const component = await ajaxGetComponentRubric(getGradeableId(), component_id);
+    let graded_component = await ajaxGetGradedComponent(getGradeableId(), component_id, getAnonId());
 
-    await injectGradingComponent(COMPONENT_RUBRIC_LIST[component_id], GRADED_COMPONENTS_LIST[component_id]!, isEditModeEnabled(), true);
+    if (graded_component === undefined) {
+        // create a new empty one to pass down.
+        graded_component = {
+            ...component,
+            comment: '',
+            score: 0.0,
+            custom_mark_selected: false,
+            mark_ids: [],
+            graded_version: getDisplayVersion(),
+            grade_time: '',
+            grader_id: '',
+            verifier_id: '',
+            custom_mark_enabled: CUSTOM_MARK_ID,
+            component_id: component.id,
+        };
+    }
+
+    OLD_MARK_LIST[component_id] = component.marks;
+    COMPONENT_RUBRIC_LIST[component_id] = component;
+    window.OLD_GRADED_COMPONENT_LIST[component_id] = graded_component;
+    GRADED_COMPONENTS_LIST[component_id] = graded_component;
+
+    await injectGradingComponent(component, graded_component, isEditModeEnabled(), true);
+
     const page = getComponentPageNumber(component_id);
     if (page) {
         scrollToPage(page);
@@ -2845,13 +3108,13 @@ async function openComponentGrading(component_id: number) {
  * @return {void}
  */
 function scrollToPage(page_num: number) {
-    const files = $('.openable-element-submissions');
+    const files = $('.openable-element-submissions, .openable-element-submissions_processed');
     const activeView = $('#file-view').is(':visible');
     let lastLoadedFile = activeView ? $('#grading_file_name').text().trim() : localStorage.getItem('ta-grading-files-full-view-last-opened') ?? 'upload.pdf';
     if (lastLoadedFile.charAt(0) === '.') {
         lastLoadedFile = lastLoadedFile.substring(1);
     }
-    if (lastLoadedFile.startsWith('upload_page_')) {
+    if (!lastLoadedFile.includes('pdf')) {
         const lastLoadedFilePageNum = parseInt(lastLoadedFile.split('_')[2].split('.')[0]);
         if (activeView && page_num === lastLoadedFilePageNum) {
             return;
@@ -2886,7 +3149,8 @@ function scrollToPage(page_num: number) {
                 page_num = Math.min($('#viewer > .page').length, page_num);
                 const page = $(`#pageContainer${page_num}`);
                 if (page.length) {
-                    $('#submission_browser').scrollTop(Math.max(page[0].offsetTop - $('#file-view > .sticky-file-info').first().height()!, 0));
+                    const scrollContainer = $('#file-content').length ? $('#file-content') : $('#submission_browser');
+                    scrollContainer.scrollTop(Math.max(page[0].offsetTop, 0));
                 }
             }
             else {
@@ -2956,7 +3220,7 @@ async function closeComponentInstructorEdit(component_id: number, saveChanges: b
         // Save the component title and comments
         await ajaxSaveComponent(getGradeableId(), component_id, component.title, component.ta_comment,
             component.student_comment, component.page, component.lower_clamp,
-            component.default, component.max_value, component.upper_clamp, component.is_itempool_linked, component.itempool_option);
+            component.default, component.max_value, component.upper_clamp, component.is_itempool_linked, component.itempool_option, component.peer);
     }
     const component_rubric = await ajaxGetComponentRubric(getGradeableId(), component_id);
     await injectInstructorEditComponent(component_rubric, false);
@@ -3002,7 +3266,9 @@ async function closeComponentGrading(component_id: number, saveChanges: boolean)
 
     if (saveChanges) {
         GRADED_COMPONENTS_LIST[component_id] = getGradedComponentFromDOM(component_id);
-        COMPONENT_RUBRIC_LIST[component_id] = getComponentFromDOM(component_id);
+        const component = getComponentFromDOM(component_id);
+        component.peer = COMPONENT_RUBRIC_LIST[component_id].peer;
+        COMPONENT_RUBRIC_LIST[component_id] = component;
         await saveComponent(component_id);
     }
     // Finally, render the graded component in non-edit mode with the mark list hidden
@@ -3033,7 +3299,7 @@ export async function closeComponent(component_id: number, saveChanges = true, e
         await closeComponentGrading(component_id, saveChanges);
         setComponentInProgress(component_id, false);
         if (!edit_mode) {
-            if (!GRADED_GRADEABLE?.peer_gradeable) {
+            if (GRADED_GRADEABLE && !GRADED_GRADEABLE.peer_gradeable) {
                 await refreshTotalScoreBox();
             }
             else {
@@ -3069,7 +3335,9 @@ async function checkMark(component_id: number, mark_id: number) {
 
     // Uncheck the first mark if it's checked
     const firstMarkId = getComponentFirstMarkId(component_id);
-    if (isMarkChecked(firstMarkId)) {
+    const wasFirstChecked = isMarkChecked(firstMarkId);
+
+    if (wasFirstChecked) {
         // If first mark is checked, it will be the first element in the array
         gradedComponent.mark_ids.splice(0, 1);
     }
@@ -3077,8 +3345,14 @@ async function checkMark(component_id: number, mark_id: number) {
     // Then add the mark id to the array
     gradedComponent.mark_ids.push(mark_id);
 
+    // Update visual immediately
+    if (wasFirstChecked) {
+        $(`#mark-${firstMarkId} .mark-selector`).removeClass('mark-selected');
+    }
+    $(`#mark-${mark_id} .mark-selector`).addClass('mark-selected');
+
     // Finally, re-render the component
-    await injectGradingComponent(getComponentFromDOM(component_id), gradedComponent, false, true);
+    await injectGradingComponent(COMPONENT_RUBRIC_LIST[component_id], gradedComponent, false, true);
 }
 
 /**
@@ -3099,8 +3373,11 @@ function unCheckMark(component_id: number, mark_id: number) {
         }
     }
 
+    // Update visual immediately
+    $(`#mark-${mark_id} .mark-selector`).removeClass('mark-selected');
+
     // Finally, re-render the component
-    return injectGradingComponent(getComponentFromDOM(component_id), gradedComponent, false, true);
+    return injectGradingComponent(COMPONENT_RUBRIC_LIST[component_id], gradedComponent, false, true);
 }
 
 /**
@@ -3146,7 +3423,7 @@ async function saveMarkList(component_id: number) {
     }));
     // If conflicts, open the popup
     if (Object.keys(conflictMarks).length !== 0) {
-        await openMarkConflictPopup(component_id, Object.values(conflictMarks));
+        await openMarkConflictPopup(component_id, conflictMarks);
     }
 
     const markOrder: Record<number, number> = {};
@@ -3307,7 +3584,7 @@ async function saveComponent(component_id: number) {
         }
         // We're in grade mode, so save the graded component
         // The grader didn't change the grade at all, so don't save (don't put our name on a grade we didn't contribute to)
-        if (!gradedComponentsEqual(gradedComponent, OLD_GRADED_COMPONENT_LIST[component_id])) {
+        if (!gradedComponentsEqual(gradedComponent, window.OLD_GRADED_COMPONENT_LIST[component_id])) {
             await saveGradedComponent(component_id);
             if (!isSilentEditModeEnabled()) {
                 GRADED_COMPONENTS_LIST[component_id]!.grader_id = getGraderId();
@@ -3394,9 +3671,10 @@ window.updateAllComponentVersions = async function () {
  */
 function refreshGradedComponent(component_id: number, showMarkList: boolean) {
     return injectGradingComponent(
-        getComponentFromDOM(component_id),
+        COMPONENT_RUBRIC_LIST[component_id],
         getGradedComponentFromDOM(component_id),
-        isEditModeEnabled(), showMarkList);
+        isEditModeEnabled(),
+        showMarkList);
 }
 
 /**
@@ -3476,7 +3754,11 @@ async function injectInstructorEditComponentHeader(component: Component, showMar
  */
 async function injectGradingComponent(component: Component, graded_component: ComponentGradeInfo, editable: boolean, showMarkList: boolean) {
     const student_grader = $('#student-grader').attr('is-student-grader');
-    const elements = await renderGradingComponent(getGraderId(), component, graded_component, ACTIVE_GRADERS_LIST[component.id], isGradingDisabled(), !!canVerifyGraders(), getPointPrecision(), editable, showMarkList, getComponentVersionConflict(graded_component), !!student_grader, TA_GRADING_PEER, getAllowCustomMarks());
+    component.peer = component.peer === true
+        || getComponentJQuery(component.id).attr('data-peer') === 'true'
+        || getComponentJQuery(component.id).hasClass('peer-component');
+    const allow_custom_marks = !component.peer && getAllowCustomMarks();
+    const elements = await renderGradingComponent(getGraderId(), component, graded_component, ACTIVE_GRADERS_LIST[component.id], isGradingDisabled(), !!canVerifyGraders(), getPointPrecision(), editable, showMarkList, getComponentVersionConflict(graded_component), !!student_grader, TA_GRADING_PEER, allow_custom_marks);
     setComponentContents(component.id, elements);
 }
 

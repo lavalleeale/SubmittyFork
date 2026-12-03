@@ -2,11 +2,11 @@
 
 namespace app\views\forum;
 
+use app\entities\forum\Category;
 use app\libraries\DateUtils;
 use app\views\AbstractView;
 use app\libraries\FileUtils;
 use app\libraries\ForumUtils;
-use app\models\User;
 use app\entities\forum\Thread;
 use app\entities\forum\Post;
 
@@ -44,116 +44,6 @@ class ForumThreadView extends AbstractView {
         return $cookieSelectedUnread;
     }
 
-    public function searchResult($threads) {
-
-        $this->core->getOutput()->addBreadcrumb("Discussion Forum", $this->core->buildCourseUrl(['forum']), null, $use_as_heading = true);
-        $this->core->getOutput()->addBreadcrumb("Search");
-
-        $buttons = [
-            [
-                "required_rank" => 4,
-                "display_text" => 'Create Thread',
-                "style" => 'position:absolute;top:3px;right:0px',
-                "link" => [true, $this->core->buildCourseUrl(['forum', 'threads', 'new'])],
-                "optional_class" => '',
-                "title" => 'Create Thread',
-                "onclick" => [false]
-            ],
-            [
-                "required_rank" => 4,
-                "display_text" => 'Back to Threads',
-                "style" => 'position:relative;float:right;top:3px;margin-right:102px;',
-                "link" => [true, $this->core->buildCourseUrl(['forum'])],
-                "optional_class" => '',
-                "title" => 'Back to threads',
-                "onclick" => [false]
-            ]
-        ];
-
-        $threadArray = [];
-        $fromIdtoTitle = [];
-        foreach ($threads as $thread) {
-            if (!array_key_exists($thread["thread_id"], $threadArray)) {
-                $threadArray[$thread["thread_id"]] = [];
-                $fromIdtoTitle[$thread["thread_id"]] = $thread["thread_title"];
-            }
-            $threadArray[$thread["thread_id"]][] = $thread;
-        }
-        $count = 1;
-
-        $thread_list = [];
-
-        $is_instructor_full_access = [];
-
-        $posts_in_threads = $this->core->getQueries()->getPostsInThreads(array_keys($threadArray));
-        $author_user_ids = array_map(function ($post) {
-            return $post["author_user_id"];
-        }, $posts_in_threads);
-        $author_user_groups = $this->core->getQueries()->getAuthorUserGroups($author_user_ids);
-
-        foreach ($author_user_groups as $author) {
-            $is_instructor_full_access[$author["user_id"]] = $author["user_group"] <= User::GROUP_FULL_ACCESS_GRADER;
-        }
-
-        foreach ($threadArray as $thread_id => $data) {
-            $thread_title = $fromIdtoTitle[$thread_id];
-            $thread_link = $this->core->buildCourseUrl(['forum', 'threads', $thread_id]);
-
-            $thread_posts = [];
-            foreach ($data as $post) {
-                $author = $post['author'];
-                $user_info = $this->core->getQueries()->getDisplayUserInfoFromUserId($post["p_author"]);
-                $given_name = trim($user_info["given_name"]);
-                $family_name = trim($user_info["family_name"]);
-                $visible_username = $given_name . " " . substr($family_name, 0, 1) . ".";
-                $pronouns = trim($user_info["pronouns"]);
-                $display_pronouns = $user_info["display_pronouns"];
-
-                if ($is_instructor_full_access[$post["p_author"]]) {
-                    $visible_username = $given_name . " " . $family_name;
-                }
-
-                if ($post["anonymous"]) {
-                    $visible_username = 'Anonymous';
-                }
-
-                //convert legacy htmlentities being saved in db
-                $post_content = html_entity_decode($post["post_content"], ENT_QUOTES | ENT_HTML5, 'UTF-8');
-                $pre_post = preg_replace('#(<a href=[\'"])(.*?)([\'"].*>)(.*?)(</a>)#', '[url=$2]$4[/url]', $post_content);
-
-                if (!empty($pre_post)) {
-                    $post_content = $pre_post;
-                }
-
-                $post_link = $this->core->buildCourseUrl(['forum', 'threads', $thread_id]) . "#" . $post['p_id'];
-
-                $posted_on = DateUtils::convertTimeStamp($this->core->getUser(), $post['timestamp_post'], $this->core->getConfig()->getDateTimeFormat()->getFormat('forum'));
-
-                $thread_posts[] = [
-                    "post_link" => $post_link,
-                    "count" => $count,
-                    "post_content" => $post_content,
-                    "visible_username" => $visible_username,
-                    "posted_on" => $posted_on
-                ];
-
-                $count++;
-            }
-            $thread_list[] = [
-                "thread_title" => $thread_title,
-                "thread_link" => $thread_link,
-                "posts" => $thread_posts
-            ];
-        }
-
-        return $this->core->getOutput()->renderTwigTemplate("forum/searchResults.twig", [
-            "buttons" => $buttons,
-            "count_threads" => count($threads),
-            "threads" => $thread_list,
-            "search_url" => $this->core->buildCourseUrl(['forum', 'search'])
-        ]);
-    }
-
     /** Shows Forums thread splash page, including all posts
      * for a specific thread, in addition to head of the threads
      * that have been created after applying filter and to be
@@ -164,7 +54,8 @@ class ForumThreadView extends AbstractView {
      */
     public function showForumThreads(string $user, Thread $thread, array $threads, array $merge_thread_options, bool $show_deleted, bool $show_merged_thread, string $display_option, int $initialPageNumber, bool $ajax = false): array|string {
         $currentCourse = $this->core->getConfig()->getCourse();
-        $categories = $this->core->getQueries()->getCategories();
+        $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+        $categories = $repo->getCategories();
 
         $cookieSelectedCategories = $this->getSavedForumCategories($currentCourse, $categories);
         $cookieSelectedThreadStatus = $this->getSavedThreadStatuses();
@@ -254,7 +145,8 @@ class ForumThreadView extends AbstractView {
                 "search_url" => $this->core->buildCourseUrl(['forum', 'search']),
                 "merge_url" => $this->core->buildCourseUrl(['forum', 'threads', 'merge']),
                 "split_url" => $this->core->buildCourseUrl(['forum', 'posts', 'split']),
-                "post_content_limit" => ForumUtils::FORUM_CHAR_POST_LIMIT
+                "post_content_limit" => ForumUtils::FORUM_CHAR_POST_LIMIT,
+                "email_enabled" => $generatePostContent["email_enabled"]
             ]);
         }
         else {
@@ -281,7 +173,9 @@ class ForumThreadView extends AbstractView {
                 "merge_url" => $this->core->buildCourseUrl(['forum', 'threads', 'merge']),
                 "split_url" => $this->core->buildCourseUrl(['forum', 'posts', 'split']),
                 "post_content_limit" => ForumUtils::FORUM_CHAR_POST_LIMIT,
-                "render_markdown" => $markdown_enabled
+                "render_markdown" => $markdown_enabled,
+                "show_reply_announcement" => $generatePostContent["show_reply_announcement"],
+                "email_enabled" => $generatePostContent["email_enabled"]
             ]);
 
             $return = $this->core->getOutput()->renderJsonSuccess(["html" => json_encode($return)]);
@@ -487,7 +381,9 @@ class ForumThreadView extends AbstractView {
             "post_box_id" => $post_box_id,
             "total_attachments" => $GLOBALS['totalAttachments'],
             "merge_url" => $this->core->buildCourseUrl(['forum', 'threads', 'merge']),
-            "split_url" => $this->core->buildCourseUrl(['forum', 'posts', 'split'])
+            "split_url" => $this->core->buildCourseUrl(['forum', 'posts', 'split']),
+            "show_reply_announcement" => $thread->isPinned() && $user->accessFullGrading(),
+            "email_enabled" => $this->core->getConfig()->isEmailEnabled()
         ];
         if ($render) {
             $generated_post_list = $this->core->getOutput()->renderTwigTemplate("forum/GeneratePostList.twig", $generated_post_list);
@@ -521,7 +417,8 @@ class ForumThreadView extends AbstractView {
     public function showFullThreadsPage(array $threads, bool $show_deleted, bool $show_merged_threads, int $block_number): string {
         $GLOBALS['totalAttachments'] = 0;
         $thread_content =  $this->displayThreadList($threads, false, true);
-        $categories = $this->core->getQueries()->getCategories();
+        $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+        $categories = $repo->getCategories();
         $current_course = $this->core->getConfig()->getCourse();
         // getting the forum page buttons
         $button_params = $this->getAllForumButtons(true, -1, null, $show_deleted, $show_merged_threads);
@@ -809,6 +706,8 @@ class ForumThreadView extends AbstractView {
         $user = $this->core->getUser();
         // Get formatted time stamps
         $date = DateUtils::convertTimeStamp($this->core->getUser(), DateUtils::dateTimeToString($post->getTimestamp()), $this->core->getConfig()->getDateTimeFormat()->getFormat('forum'));
+        // Raw ISO timestamp for Twig date comparisons (avoids locale-formatted string parsing failures)
+        $post_date_raw = DateUtils::dateTimeToString($post->getTimestamp());
 
         if (!$post->getHistory()->isEmpty()) {
             $edit_timestamp = max($post->getHistory()->map(function ($x) {
@@ -919,13 +818,21 @@ class ForumThreadView extends AbstractView {
             $visible_username = "Anonymous";
         }
 
+        // Only instructors and full-access graders get the controls that reveal a poster's full name,
+        // user ID and email, so don't send them to anyone else. This keeps anonymous posts anonymous.
+        $show_author_details = $user->accessFullGrading();
+
         $post_user_info = [
-            "info_name" => json_encode($author_display_info["given_name"] . " " . $author_display_info["family_name"] . " (" . $post->getAuthor()->getId() . ")"),
             "visible_user_json" => json_encode($visible_username),
             "jscriptAnonFix" => json_encode($post->isAnonymous() ? 'true' : 'false'),
-            "pronouns" => trim($author_display_info["pronouns"]),
+            "full_name" => $show_author_details ? $author_display_info["given_name"] . " " . $author_display_info["family_name"] . " (" . $post->getAuthor()->getId() . ")" : "",
+            "is_anonymous" => $post->isAnonymous(),
+            // Pronouns are never shown on anonymous posts
+            "pronouns" => $post->isAnonymous() ? "" : trim($author_display_info["pronouns"]),
             "display_pronouns" => $author_display_info["display_pronouns"],
             "is_OP" => ($post->getAuthor()->getId() === $first_post->getAuthor()->getId()) && ($post->isAnonymous() === $first_post->isAnonymous()),
+            // Author named in the delete confirmation
+            "delete_confirm_author" => ($post->isAnonymous() && !$show_author_details) ? $visible_username : $post->getAuthor()->getId(),
         ];
 
         $post_attachment = ForumUtils::getForumAttachments(
@@ -956,10 +863,11 @@ class ForumThreadView extends AbstractView {
             "thread_resolve_state" => $thread->getStatus(),
             "show_unresolve" => false,
             "current_user" => $user->getId(),
-            "author_email" => $author_display_info["user_email"],
+            "author_email" => $show_author_details ? $author_display_info["user_email"] : "",
             "post_user_info" => $post_user_info,
             "post_up_duck" => $post_up_duck,
             "post_date" => $date,
+            "post_date_raw" => $post_date_raw,
             "edit_date" => $edit_date,
             "post_buttons" => $post_button,
             "visible_username" => $visible_username,
@@ -972,6 +880,9 @@ class ForumThreadView extends AbstractView {
             "has_history" => !$post->getHistory()->isEmpty(),
             "thread_previously_merged" => $merged_thread,
             "thread_announced" => $thread->isAnnounced(),
+            "expiring" => $thread->isPinnedExpiring(),
+            "show_reply_announcement" => $thread->isPinned() && $user->accessFullGrading() && $first,
+            "email_enabled" => $this->core->getConfig()->isEmailEnabled(),
         ];
 
         if ($render) {
@@ -1005,24 +916,11 @@ class ForumThreadView extends AbstractView {
         $this->core->getOutput()->addInternalJs('forum.js');
         $this->core->getOutput()->addInternalCss('forum.css');
 
-        $categories = "";
-
-        $category_colors;
-
-        $categories = $this->core->getQueries()->getCategories();
+        $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+        $categories = $repo->getCategories();
         $create_thread_message = $this->core->getConfig()->getForumCreateThreadMessage();
 
-        $buttons = [
-            [
-                "required_rank" => 4,
-                "display_text" => 'Back to Threads',
-                "style" => 'position:relative;top:3px;float:right;',
-                "link" => [true, $this->core->buildCourseUrl(['forum'])],
-                "optional_class" => '',
-                "title" => 'Back to threads',
-                "onclick" => [false]
-            ]
-        ];
+        $back_to_threads_url = $this->core->buildCourseUrl(['forum']);
 
         $thread_exists = $this->core->getQueries()->threadExists();
         $manage_categories_url = $this->core->buildCourseUrl(['forum', 'categories']);
@@ -1031,13 +929,13 @@ class ForumThreadView extends AbstractView {
         return $this->core->getOutput()->renderTwigTemplate("forum/createThread.twig", [
             "categories" => $categories,
             "category_colors" => $category_colors,
-            "buttons" => $buttons,
+            "email_enabled" => $this->core->getConfig()->isEmailEnabled(),
             "thread_exists" => $thread_exists,
             "create_thread_message" => $create_thread_message,
             "form_action" => $this->core->buildCourseUrl(['forum', 'threads', 'new']),
+            "back_to_threads_url" => $back_to_threads_url,
             "manage_categories_url" => $manage_categories_url,
             "csrf_token" => $this->core->getCsrfToken(),
-            "email_enabled" => $this->core->getConfig()->isEmailEnabled(),
             "search_url" => $this->core->buildCourseUrl(['forum', 'search']),
             "expiration_placeholder" => $expiration->add(new \DateInterval('P7D'))->format('Y-m-d'),
             "render_markdown" => isset($_COOKIE['markdown_enabled']) ? $_COOKIE['markdown_enabled'] : 0
@@ -1058,10 +956,10 @@ class ForumThreadView extends AbstractView {
         $this->core->getOutput()->addInternalCss('forum.css');
 
         $categories = "";
-        $category_colors;
 
         if ($this->core->getUser()->accessGrading()) {
-            $categories = $this->core->getQueries()->getCategories();
+            $repo = $this->core->getCourseEntityManager()->getRepository(Category::class);
+            $categories = $repo->getCategories();
         }
 
         $buttons = [

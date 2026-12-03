@@ -56,6 +56,7 @@ class StrToBoolAction(argparse.Action):
 if os.getuid() != 0:
     raise SystemExit('ERROR: This script must be run by root or sudo')
 
+raise SystemExit('ERROR: This script deprecated and will be removed soon.')
 
 parser = argparse.ArgumentParser(description='Submitty configuration script',
                                  formatter_class=argparse.ArgumentDefaultsHelpFormatter)
@@ -161,6 +162,7 @@ INSTALL_FILE = os.path.join(SETUP_INSTALL_DIR, 'INSTALL_SUBMITTY.sh')
 CONFIGURATION_JSON = os.path.join(SETUP_INSTALL_DIR, 'submitty_conf.json')
 SITE_CONFIG_DIR = os.path.join(SUBMITTY_INSTALL_DIR, "site", "config")
 CONFIG_INSTALL_DIR = os.path.join(SUBMITTY_INSTALL_DIR, 'config')
+CONFIG_DATA_DIR = os.path.join(SUBMITTY_DATA_DIR, 'config')
 SUBMITTY_ADMIN_JSON = os.path.join(CONFIG_INSTALL_DIR, 'submitty_admin.json')
 EMAIL_JSON = os.path.join(CONFIG_INSTALL_DIR, 'email.json')
 AUTHENTICATION_JSON = os.path.join(CONFIG_INSTALL_DIR, 'authentication.json')
@@ -185,6 +187,7 @@ defaults = {
     'authentication_method': 0,
     'institution_name' : '',
     'institution_homepage' : '',
+    'user_create_account' : False,
     'timezone' : str(tzlocal.get_localzone()),
     'submitty_admin_username': '',
     'email_user': '',
@@ -312,8 +315,7 @@ else:
         if INSTITUTION_HOMEPAGE.lower() == "none":
             INSTITUTION_HOMEPAGE = ''
         print()
-
-
+    
     SYS_ADMIN_EMAIL = get_input("What is the email for system administration?", defaults['sys_admin_email'])
     SYS_ADMIN_URL = get_input("Where to report problems with Submitty (url for help link)?", defaults['sys_admin_url'])
 
@@ -339,7 +341,11 @@ else:
         'uid': default_auth_options.get('uid', ''),
         'bind_dn': default_auth_options.get('bind_dn', '')
     }
-
+    USER_CREATE_ACCOUNT = False
+    if AUTHENTICATION_METHOD == 'DatabaseAuthentication':
+        user_create_account = get_input("Allow users to create their own accounts? [y/n]", 'n')
+        USER_CREATE_ACCOUNT = user_create_account.lower() in ['yes', 'y']
+        print()
     if AUTHENTICATION_METHOD == 'LdapAuthentication':
         LDAP_OPTIONS['url'] = get_input('Enter LDAP url?', LDAP_OPTIONS['url'])
         LDAP_OPTIONS['uid'] = get_input('Enter LDAP UID?', LDAP_OPTIONS['uid'])
@@ -450,6 +456,7 @@ else:
     config['institution_name'] = INSTITUTION_NAME
     config['institution_homepage'] = INSTITUTION_HOMEPAGE
     config['debugging_enabled'] = DEBUGGING_ENABLED
+    config['user_create_account'] = USER_CREATE_ACCOUNT
 
 # site_log_path is a holdover name. This could more accurately be called the "log_path"
 config['site_log_path'] = TAGRADING_LOG_PATH
@@ -482,8 +489,9 @@ DATABASE_JSON = os.path.join(CONFIG_INSTALL_DIR, 'database.json')
 SUBMITTY_JSON = os.path.join(CONFIG_INSTALL_DIR, 'submitty.json')
 SUBMITTY_USERS_JSON = os.path.join(CONFIG_INSTALL_DIR, 'submitty_users.json')
 WORKERS_JSON = os.path.join(CONFIG_INSTALL_DIR, 'autograding_workers.json')
-CONTAINERS_JSON = os.path.join(CONFIG_INSTALL_DIR, 'autograding_containers.json')
+CONTAINERS_JSON = os.path.join(CONFIG_DATA_DIR, 'autograding_containers.json')
 SECRETS_PHP_JSON = os.path.join(CONFIG_INSTALL_DIR, 'secrets_submitty_php.json')
+PRESERVE_LIST_JSON = os.path.join(CONFIG_INSTALL_DIR, 'preserve_file_list.json')
 
 # Rescue submitty config data
 submitty_config = OrderedDict()
@@ -492,6 +500,15 @@ try:
         submitty_config = json.load(json_file, object_pairs_hook=OrderedDict)
 except FileNotFoundError:
     pass
+
+# Rescue preserve list
+preserve_list = OrderedDict()
+try:
+    with open(PRESERVE_LIST_JSON, 'r') as json_file:
+        preserve_list = json.load(json_file, object_pairs_hook=OrderedDict)
+except FileNotFoundError:
+    pass
+print("preserve list", preserve_list)
 
 #Rescue the autograding_workers and _containers files if they exist.
 rescued = list()
@@ -519,6 +536,10 @@ os.makedirs(CONFIG_INSTALL_DIR, exist_ok=True)
 shutil.chown(CONFIG_INSTALL_DIR, 'root', COURSE_BUILDERS_GROUP)
 os.chmod(CONFIG_INSTALL_DIR, 0o755)
 
+os.makedirs(CONFIG_DATA_DIR, exist_ok=True)
+shutil.chown(CONFIG_DATA_DIR, 'root', COURSE_BUILDERS_GROUP)
+os.chmod(CONFIG_DATA_DIR, 0o755)
+
 # Finish rescuing files.
 for full_file_name, tmp_file_name in rescued:
     #copy autograding workers back
@@ -537,7 +558,7 @@ if not args.worker:
     if not os.path.isfile(WORKERS_JSON):
         capabilities = ["default"]
         if args.setup_for_sample_courses:
-            capabilities.extend(["cpp", "python", "et-cetera", "notebook"])
+            capabilities.extend(["cpp", "python", "et-cetera", "notebook", "unsupported"])
 
         worker_dict = {
             "primary": {
@@ -549,33 +570,33 @@ if not args.worker:
             }
         }
 
-        vagrant_workers_json = os.path.join(SUBMITTY_REPOSITORY, '.vagrant', 'workers.json')
-        if os.path.isfile(vagrant_workers_json):
-            with open(vagrant_workers_json) as f:
-                vagrant_workers = json.load(f, object_hook=OrderedDict)
- 
-            for worker, data in vagrant_workers.items():
-                worker_dict[worker] = {
-                    "capabilities": capabilities,
-                    "address": data["ip_addr"],
-                    "username": "submitty",
-                    "num_autograding_workers": NUM_GRADING_SCHEDULER_WORKERS,
-                    "enabled": True
-                }
-
         with open(WORKERS_JSON, 'w') as workers_file:
             json.dump(worker_dict, workers_file, indent=4)
 
     if not os.path.isfile(CONTAINERS_JSON):
         container_dict = {
-            "default": [
+            "default":  [
                           "submitty/autograding-default:latest",
                           "submitty/python:latest",
                           "submitty/clang:latest",
                           "submitty/gcc:latest",
+                          "submitty/rust:latest",
                           "submitty/java:latest",
-                          "submitty/pdflatex:latest"
-                       ]
+                          "submitty/pdflatex:latest",
+                          "submitty/jupyter:latest"
+                        ],
+            "python":   [
+                          "submitty/autograding-default:latest",
+                          "submitty/python:latest"
+                        ],
+            "cpp":      [
+                          "submitty/autograding-default:latest",
+                          "submitty/clang:latest",
+                          "submitty/gcc:latest"
+                        ],
+            "notebook": [
+                          "submitty/autograding-default:latest"
+                        ]
         }
 
         with open(CONTAINERS_JSON, 'w') as container_file:
@@ -621,6 +642,46 @@ if not args.worker:
 
 ##############################################################################
 # Write submitty json
+# Full documentation at submitty.org/...
+user_id_requirements = {
+    "any_user_id": True,
+    "require_name": False,
+    "min_length": 6,
+    "max_length": 25,
+    # Example for Alyssa Hacker : hackal -- Allows for shorter names. If they are shorter, then it will just take the entire name. 
+    # Example for Joseph Wo : wojo
+    "name_requirements": {
+        "given_first": False,
+        "given_name": 2,
+        "family_name": 4
+    },
+    "require_email": False,
+    # If the user_id must contain part of the email. If whole_email is true, it must match the email.
+    # If whole_prefix is true, then the user_id must equal everything before the final @ sign.
+    # Else, it must be a certain number of characters of the prefix. 
+    # Examples for myemail@email.com:
+    # Whole email: myemail@gmail.com
+    # Whole prefix: myemail
+    # Part of prefix: myemai
+    "email_requirements": {
+        "whole_email": False,
+        "whole_prefix": False,
+        "prefix_count": 6
+    },
+    "accepted_emails": [
+        "gmail.com"
+    ]
+}
+
+password_requirements = {
+    "min_length": 12,
+    "max_length": 72,
+    "require_uppercase": False,
+    "require_lowercase": False,
+    "require_numbers": False,
+    "require_special_chars": False
+}
+
 
 config = submitty_config
 config['submitty_install_dir'] = SUBMITTY_INSTALL_DIR
@@ -644,7 +705,10 @@ if not args.worker:
     config['default_locale'] = DEFAULT_LOCALE
     config['duck_special_effects'] = False
     config['course_material_file_upload_limit_mb'] = COURSE_MATERIAL_UPLOAD_LIMIT_MB
-
+    config['user_create_account'] = USER_CREATE_ACCOUNT
+    config['user_id_requirements'] = user_id_requirements
+    config['password_requirements'] = password_requirements
+    
 config['worker'] = True if args.worker == 1 else False
 
 with open(SUBMITTY_JSON, 'w') as json_file:
@@ -723,6 +787,13 @@ if not args.worker:
         json.dump(config, json_file, indent=2)
     shutil.chown(EMAIL_JSON, 'root', DAEMONPHP_GROUP)
     os.chmod(EMAIL_JSON, 0o440)
+
+##############################################################################
+# preserve_list users json
+
+with open(PRESERVE_LIST_JSON, 'w') as json_file:
+    json.dump(preserve_list, json_file, indent=2)
+os.chmod(SUBMITTY_JSON, 0o444)
 
 ##############################################################################
 

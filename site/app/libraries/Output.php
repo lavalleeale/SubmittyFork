@@ -9,11 +9,10 @@ use app\models\Breadcrumb;
 use app\views\ErrorView;
 use League\CommonMark\Extension\Autolink\AutolinkExtension;
 use League\CommonMark\Extension\Table\TableExtension;
-use League\CommonMark\Block\Element\FencedCode;
-use League\CommonMark\Block\Element\IndentedCode;
-use League\CommonMark\Inline\Element\Code;
+use League\CommonMark\Extension\CommonMark\Node\Block\FencedCode;
+use League\CommonMark\Extension\CommonMark\Node\Block\IndentedCode;
+use League\CommonMark\Extension\CommonMark\Node\Inline\Code;
 use League\CommonMark\CommonMarkConverter;
-use League\CommonMark\Environment;
 use app\libraries\CustomCodeInlineRenderer;
 use Twig\Extra\Markdown\MarkdownExtension;
 use Twig\Extra\Markdown\MarkdownRuntime;
@@ -42,11 +41,11 @@ class Output {
 
     /** @var Set<array{string,string}> */
     private $audio;
-    /** @var Set */
+    /** @var Set<string> */
     private $css;
-    /** @var Set */
+    /** @var Set<string> */
     private $js;
-    /** @var Set */
+    /** @var Set<string> */
     private $module_js;
     /** @var String */
     private $manifest_json = "";
@@ -106,8 +105,13 @@ class Output {
 
     public function loadTwig($full_load = true) {
         $template_root = FileUtils::joinPaths(dirname(__DIR__), 'templates');
-        $cache_path = FileUtils::joinPaths(dirname(dirname(__DIR__)), 'cache', 'twig');
+
+        // cache must be in a directory that is not hardened by php fpm 'ProtectSystem=full' property
+        $cache_path = FileUtils::joinPaths('/', 'var', 'local', 'submitty', 'cache', 'twig');
+
         $debug = $full_load && $this->core->getConfig()?->isDebug();
+        // set this to false to force caching even on development machine
+        //$debug = false;
 
         $this->twig_loader = new \Twig\Loader\FilesystemLoader($template_root);
         $this->twig = new \Twig\Environment($this->twig_loader, [
@@ -136,7 +140,7 @@ class Output {
         }));
 
         $this->twig->addFunction(new \Twig\TwigFunction("render_template", function (...$args) {
-            return call_user_func_array('self::renderTemplate', $args);
+            return $this->renderTemplate(...$args);
         }, ["is_safe" => ["html"]]));
         $this->twig->addFunction(new \Twig\TwigFunction('base64_image', function (string $base64_data, string $mime_type, string $title): string {
                 return <<<HTML
@@ -152,7 +156,7 @@ HTML;
         }, ["is_safe" => ["html"]]));
 
         $this->twig->addFunction(new \Twig\TwigFunction("add_twig_module_js", function ($name) {
-            return call_user_func_array('self::addInternalModuleTwigJs', [$name]);
+            $this->addInternalModuleTwigJs($name);
         }));
 
         if ($full_load) {
@@ -166,16 +170,20 @@ HTML;
                 return $this->core->getConfig()->checkFeatureFlagEnabled($flag);
             }));
         }
+        $this->twig->addFunction(new \Twig\TwigFunction('uniqid', function () {
+            // more entropy
+            return str_replace('.', '-', uniqid('', true));
+        }));
 
-        $environment = Environment::createCommonMarkEnvironment();
+        $config = ['html_input' => 'escape', 'allow_unsafe_links' => false, 'max_nesting_level' => 10];
+        $converter = new CommonMarkConverter($config);
+        $environment = $converter->getEnvironment();
         $environment->addExtension(new AutolinkExtension());
         $environment->addExtension(new TableExtension());
-        $environment->addBlockRenderer(FencedCode::class, new CustomFencedCodeRenderer());
-        $environment->addBlockRenderer(IndentedCode::class, new CustomIndentedCodeRenderer());
-        $environment->addInlineRenderer(Code::class, new CustomCodeInlineRenderer());
-        $environment->mergeConfig([]);
+        $environment->addRenderer(FencedCode::class, new CustomFencedCodeRenderer());
+        $environment->addRenderer(IndentedCode::class, new CustomIndentedCodeRenderer());
+        $environment->addRenderer(Code::class, new CustomCodeInlineRenderer());
 
-        $converter = new CommonMarkConverter(['html_input' => 'escape', 'allow_unsafe_links' => false, 'max_nesting_level' => 10], $environment);
         $this->twig->addExtension(new MarkdownExtension());
 
         $this->twig->addRuntimeLoader(new class ($converter) implements \Twig\RuntimeLoader\RuntimeLoaderInterface {
@@ -211,6 +219,7 @@ HTML;
         $this->addInternalCss('diff-viewer.css');
         $this->addInternalCss('glyphicons-halflings.css');
         $this->addInternalCss('markdown.css');
+        $this->addVendorCss(FileUtils::joinPaths('katex', 'katex.min.css'));
 
         $this->addVendorJs(FileUtils::joinPaths('jquery', 'jquery.min.js'));
         $this->addVendorJs(FileUtils::joinPaths('jquery-ui', 'jquery-ui.min.js'));
@@ -668,14 +677,23 @@ HTML;
         return $this->audio;
     }
 
+    /**
+     * @return Set<string>
+     */
     public function getCss(): Set {
         return $this->css;
     }
 
+    /**
+     * @return Set<string>
+     */
     public function getJs(): Set {
         return $this->js;
     }
 
+    /**
+     * @return Set<string>
+     */
     public function getModuleJs(): Set {
         return $this->module_js;
     }

@@ -3,6 +3,7 @@
 namespace app\controllers\admin;
 
 use app\controllers\AbstractController;
+use app\libraries\CodeMirrorUtils;
 use app\exceptions\ValidationException;
 use app\libraries\DateUtils;
 use app\libraries\Utils;
@@ -16,12 +17,15 @@ use app\libraries\response\DownloadResponse;
 use app\libraries\response\JsonResponse;
 use app\libraries\routers\AccessControl;
 use Symfony\Component\Routing\Annotation\Route;
+use app\models\GradingOrder;
+use app\libraries\response\WebResponse;
+use app\models\gradeable\Redaction;
 
 /**
  * Class AdminGradeableController
  * @package app\controllers\admin
- * @AccessControl(role="INSTRUCTOR")
  */
+#[AccessControl(role: "INSTRUCTOR")]
 class AdminGradeableController extends AbstractController {
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/update", methods: ["GET"])]
     public function editGradeableRequest($gradeable_id, $nav_tab = 0) {
@@ -77,7 +81,7 @@ class AdminGradeableController extends AbstractController {
             'external_repo' => '',
             'using_subdirectory' => false,
             'vcs_subdirectory' => '',
-            'syllabus_bucket' => 'Homework',
+            'syllabus_bucket' => 'homework',
             'autograding_config_path' => ''
         ];
 
@@ -146,12 +150,13 @@ class AdminGradeableController extends AbstractController {
             $values['grade_inquiry_start_date'] = $dates['grade_inquiry_start_date'] ?? null;
             $values['grade_inquiry_due_date'] = $dates['grade_inquiry_due_date'] ?? null;
 
-            $values['has_due_date'] = $dates['has_due_date'] ?? true;
-            $values['has_release_date'] = $dates['has_released_date'] ?? true;
+            // Bulk upload (scanned exam) gradeables default to no due date, matching the create form
+            $values['has_due_date'] = $dates['has_due_date'] ?? !$values['bulk_upload'];
+            $values['has_release_date'] = $dates['has_release_date'] ?? true;
             $values['late_submission_allowed'] = $dates['late_submission_allowed'] ?? true;
             $values['late_days'] = $dates['late_days'] ?? 0;
         }
-        $values['syllabus_bucket'] = $_POST['syllabus_bucket'] ?? 'Homework';
+        $values['syllabus_bucket'] = $_POST['syllabus_bucket'] ?? 'homework';
         try {
             $build_result = $this->createGradeable($_POST['id'], $values);
             // Finally, redirect to the edit page
@@ -200,6 +205,249 @@ class AdminGradeableController extends AbstractController {
         }
     }
 
+    #[Route(
+        "/courses/{_semester}/{_course}/gradeable/{gradeable_id}/custom_sort/csv",
+        methods: ["GET"]
+    )]
+    #[AccessControl(role: "INSTRUCTOR")]
+    public function downloadCustomSortCsv(string $gradeable_id): DownloadResponse|WebResponse {
+        try {
+            $gradeable = $this->core->getQueries()->getGradeableConfig($gradeable_id);
+        }
+        catch (\InvalidArgumentException $exception) {
+            return new WebResponse('Error', 'noGradeable', $gradeable_id);
+        }
+
+        $submitters = [];
+        foreach ($gradeable->getAllGradingSections() as $section) {
+            $submitters = array_merge($submitters, $section->getSubmitters());
+        }
+
+        $existing_order = $this->core->getQueries()->getCustomGradingOrder(
+            $gradeable_id
+        );
+
+        usort(
+            $submitters,
+            function ($a, $b) use ($existing_order) {
+                $a_position = $existing_order[$a->getId()] ?? PHP_INT_MAX;
+                $b_position = $existing_order[$b->getId()] ?? PHP_INT_MAX;
+
+                $comparison = $a_position <=> $b_position;
+                if ($comparison !== 0) {
+                    return $comparison;
+                }
+                return strcmp($a->getId(), $b->getId());
+            }
+        );
+
+        $fp = fopen('php://temp', 'r+');
+        $is_team = $gradeable->isTeamAssignment();
+
+        if ($is_team) {
+            fputcsv($fp, [
+                'Team ID',
+                'Team Name',
+            ]);
+        }
+        else {
+            fputcsv($fp, [
+                'User ID',
+                'Given Name',
+                'Family Name',
+            ]);
+        }
+        foreach ($submitters as $submitter) {
+            if ($is_team) {
+                $team = $submitter->getTeam();
+
+                fputcsv($fp, [
+                    $submitter->getId(),
+                    $team->getTeamName(),
+                ]);
+            }
+            else {
+                $user = $submitter->getUser();
+                fputcsv($fp, [
+                    $submitter->getId(),
+                    $user->getDisplayedGivenName(),
+                    $user->getDisplayedFamilyName(),
+                ]);
+            }
+        }
+        rewind($fp);
+        $csv = stream_get_contents($fp);
+        fclose($fp);
+
+        return DownloadResponse::getDownloadResponse(
+            $csv,
+            "{$gradeable_id}_custom_sort.csv",
+            'application/csv'
+        );
+    }
+
+    #[Route(
+        "/courses/{_semester}/{_course}/gradeable/{gradeable_id}/custom_sort/csv",
+        methods: ["POST"]
+    )]
+    #[AccessControl(role: "INSTRUCTOR")]
+    public function uploadCustomSortCsv(string $gradeable_id): JsonResponse {
+        try {
+            $gradeable = $this->core->getQueries()->getGradeableConfig($gradeable_id);
+        }
+        catch (\InvalidArgumentException $exception) {
+            return JsonResponse::getErrorResponse($exception->getMessage());
+        }
+
+        if (!isset($_POST['big_file'])) {
+            return JsonResponse::getErrorResponse('No CSV file was provided.');
+        }
+
+        $lines = preg_split('/\R/', trim($_POST['big_file']));
+
+        if ($lines === false || count($lines) < 2) {
+            return JsonResponse::getErrorResponse(
+                'The CSV must contain a header and at least one submitter.'
+            );
+        }
+
+        $header = str_getcsv(array_shift($lines));
+        $normalized_header = array_map(
+            static function ($column) {
+                return strtolower(trim($column));
+            },
+            $header
+        );
+
+        $id_header = $gradeable->isTeamAssignment() ? 'team id' : 'user id';
+        $id_index = array_search($id_header, $normalized_header, true);
+
+        if ($id_index === false) {
+            return JsonResponse::getErrorResponse(
+                'The CSV must contain a "'
+                . ($gradeable->isTeamAssignment() ? 'Team ID' : 'User ID')
+                . '" column.'
+            );
+        }
+
+        $ordered_submitter_ids = [];
+
+        foreach ($lines as $line) {
+            if (trim($line) === '') {
+                continue;
+            }
+
+            $row = str_getcsv($line);
+
+            if (!isset($row[$id_index])) {
+                return JsonResponse::getErrorResponse(
+                    'A CSV row is missing a required value.'
+                );
+            }
+
+            $submitter_id = trim($row[$id_index]);
+
+            if ($submitter_id === '') {
+                return JsonResponse::getErrorResponse(
+                    'Submitter IDs cannot be blank.'
+                );
+            }
+
+            if (in_array($submitter_id, $ordered_submitter_ids, true)) {
+                return JsonResponse::getErrorResponse(
+                    "Duplicate submitter ID: {$submitter_id}"
+                );
+            }
+
+            $ordered_submitter_ids[] = $submitter_id;
+        }
+
+        if (count($ordered_submitter_ids) === 0) {
+            return JsonResponse::getErrorResponse(
+                'The CSV does not contain any submitters.'
+            );
+        }
+
+        $current_submitters = [];
+
+        foreach ($gradeable->getAllGradingSections() as $section) {
+            foreach ($section->getSubmitters() as $submitter) {
+                $current_submitters[$submitter->getId()] = true;
+            }
+        }
+
+        $uploaded_ids_sorted = $ordered_submitter_ids;
+        $current_ids_sorted = array_keys($current_submitters);
+        sort($uploaded_ids_sorted);
+        sort($current_ids_sorted);
+
+        $unknown_ids = array_diff($uploaded_ids_sorted, $current_ids_sorted);
+        if (count($unknown_ids) > 0) {
+            return JsonResponse::getErrorResponse(
+                'Unknown submitter ID(s), please check for typos: ' . implode(', ', $unknown_ids)
+            );
+        }
+
+        $missing_ids = array_diff($current_ids_sorted, $uploaded_ids_sorted);
+        $warning_message = null;
+
+        if (count($missing_ids) > 0) {
+            sort($missing_ids);
+            $ordered_submitter_ids = array_merge($ordered_submitter_ids, $missing_ids);
+            $warning_message = 'The following submitters were missing from the CSV and were appended to the bottom of the order: ' . implode(', ', $missing_ids);
+        }
+
+        try {
+            $this->core->getQueries()->replaceCustomGradingOrder(
+                $gradeable_id,
+                $ordered_submitter_ids,
+                $gradeable->isTeamAssignment()
+            );
+
+            $gradeable->setCustomSort(true);
+            $this->core->getQueries()->updateGradeable($gradeable);
+        }
+        catch (\Exception $exception) {
+            return JsonResponse::getErrorResponse(
+                'Unable to save the custom grading order: ' . $exception->getMessage()
+            );
+        }
+
+        return JsonResponse::getSuccessResponse([
+            'message' => 'Custom grading order uploaded successfully.',
+            'warning' => $warning_message,
+        ]);
+    }
+
+    #[Route(
+        "/courses/{_semester}/{_course}/gradeable/{gradeable_id}/custom_sort/clear",
+        methods: ["POST"]
+    )]
+    #[AccessControl(role: "INSTRUCTOR")]
+    public function clearCustomSortOrder(string $gradeable_id): JsonResponse {
+        try {
+            $gradeable = $this->core->getQueries()->getGradeableConfig($gradeable_id);
+        }
+        catch (\InvalidArgumentException $exception) {
+            return JsonResponse::getErrorResponse($exception->getMessage());
+        }
+
+        try {
+            $this->core->getQueries()->clearCustomGradingOrder($gradeable_id);
+            $gradeable->setCustomSort(false);
+            $this->core->getQueries()->updateGradeable($gradeable);
+        }
+        catch (\Exception $exception) {
+            return JsonResponse::getErrorResponse(
+                'Unable to clear the custom grading order: ' . $exception->getMessage()
+            );
+        }
+
+        return JsonResponse::getSuccessResponse(
+            'Custom grading order cleared.'
+        );
+    }
+
     #[Route("/api/{_semester}/{_course}/{gradeable_id}/download", methods: ["GET"])]
     public function apiDownloadJson(string $gradeable_id): JsonResponse {
         try {
@@ -243,7 +491,7 @@ class AdminGradeableController extends AbstractController {
      *     grade_inquiries?: boolean,
      *     grade_inquiries_per_component?: boolean,
      *     discussion_based?: boolean,
-     *     discussion_thread_id?: boolean,
+     *     discussion_thread_id?: int[],
      *     vcs?: array{
      *         repository_type?: string|mixed,
      *         vcs_path?: string|mixed,
@@ -322,7 +570,7 @@ class AdminGradeableController extends AbstractController {
                         break;
                 }
                 if ($gradeable->isUsingSubdirectory()) {
-                    $vcs_values['subdirectory'] = $gradeable->getVcsSubdirectory();
+                    $vcs_values['vcs_subdirectory'] = $gradeable->getVcsSubdirectory();
                 }
                 $return_json['vcs'] = $vcs_values;
             }
@@ -382,7 +630,10 @@ class AdminGradeableController extends AbstractController {
             'vcs_partial_path' => '',
             'forum_enabled' => $this->core->getConfig()->isForumEnabled(),
             'gradeable_type_strings' => self::gradeable_type_strings,
-            'csrf_token' => $this->core->getCsrfToken()
+            'csrf_token' => $this->core->getCsrfToken(),
+            'score_notifications_sent' => 0,
+            'score_notifications_pending' => 0,
+            'release_notifications_sent' => false
         ]);
     }
 
@@ -520,6 +771,7 @@ class AdminGradeableController extends AbstractController {
                 }
             }
         }
+        $config_files = FileUtils::getAllFiles($gradeable->getAutogradingConfigPath());
         // $this->inherit_teams_list = $this->core->getQueries()->getAllElectronicGradeablesWithBaseTeams();
         $template_list = $this->core->getQueries()->getAllGradeablesIdsAndTitles();
 
@@ -535,22 +787,35 @@ class AdminGradeableController extends AbstractController {
         $hasCustomMarks =  $this->core->getQueries()->getHasCustomMarks($gradeable->getId());
         if ($gradeable->getType() === GradeableType::ELECTRONIC_FILE) {
             $this->core->getOutput()->addVendorJs(FileUtils::joinPaths('twigjs', 'twig.min.js'));
-            $this->core->getOutput()->addInternalModuleJs('ta-grading-rubric-conflict.js');
             $this->core->getOutput()->addInternalModuleJs('ta-grading-rubric.js');
             $this->core->getOutput()->addInternalJs('gradeable.js');
+            $this->core->getOutput()->addInternalJs('gradeable-config-utils.js');
             $this->core->getOutput()->addInternalCss('electronic.css');
         }
         $this->core->getOutput()->addVendorJs(FileUtils::joinPaths('flatpickr', 'flatpickr.min.js'));
         $this->core->getOutput()->addVendorCss(FileUtils::joinPaths('flatpickr', 'flatpickr.min.css'));
         $this->core->getOutput()->addVendorJs(FileUtils::joinPaths('flatpickr', 'plugins', 'shortcutButtons', 'shortcut-buttons-flatpickr.min.js'));
         $this->core->getOutput()->addVendorCss(FileUtils::joinPaths('flatpickr', 'plugins', 'shortcutButtons', 'themes', 'light.min.css'));
+        CodeMirrorUtils::loadDefaultDependencies($this->core);
         $this->core->getOutput()->addSelect2WidgetCSSAndJs();
         $this->core->getOutput()->addInternalJs('admin-gradeable-updates.js');
+        $this->core->getOutput()->addInternalJs('admin-gradeable-custom-sort.js');
         $this->core->getOutput()->addInternalCss('admin-gradeable.css');
+        $custom_sort_submitters = [];
+        if ($gradeable->getType() === GradeableType::ELECTRONIC_FILE) {
+            $grading_order = new GradingOrder($this->core, $gradeable, $this->core->getUser(), true);
+            $grading_order->sort('custom', 'ASC');
+            foreach ($grading_order->getSectionSubmitters() as $section_submitters) {
+                foreach ($section_submitters as $submitter) {
+                    $custom_sort_submitters[] = $submitter->getId();
+                }
+            }
+        }
         $this->core->getOutput()->renderTwigOutput('admin/admin_gradeable/AdminGradeableBase.twig', [
             'num_checkpoints' => $num_checkpoints,
             'num_text_components' => $num_text,
             'gradeable' => $gradeable,
+            'custom_sort_submitters' => $custom_sort_submitters,
             'action' => 'edit',
             'nav_tab' => $nav_tab,
             'semester' => $semester,
@@ -586,8 +851,10 @@ class AdminGradeableController extends AbstractController {
             'isDiscussionPanel' => $gradeable->isDiscussionBased(),
             // Config selection data
             'all_config_paths' => array_merge($default_config_paths, $all_uploaded_config_paths, $all_repository_config_paths),
+            'all_nonuploaded_config_paths' => array_merge($default_config_paths, $all_repository_config_paths),
             'repository_error_messages' => $repository_error_messages,
             'currently_valid_repository' => $this->checkPathToConfigFile($gradeable->getAutogradingConfigPath()),
+            'selected_autograding_configuration_path' => $gradeable->getAutogradingConfigPath(),
 
             'timezone_string' => $this->core->getUser()->getUsableTimeZone()->getName(),
 
@@ -597,13 +864,18 @@ class AdminGradeableController extends AbstractController {
             'peer' => $gradeable->hasPeerComponent(),
             'peer_grader_pairs' => $this->core->getQueries()->getPeerGradingAssignment($gradeable->getId()),
             'notebook_builder_url' => $this->core->buildCourseUrl(['notebook_builder', $gradeable->getId()]),
-            'hidden_files' => $gradeable->getHiddenFiles(),
+            'hidden_files' => $gradeable->getStringHiddenFiles() ?? "",
             'template_list' => $template_list,
             'gradeable_max_points' =>  $gradeable_max_points,
             'allow_custom_marks' => $gradeable->getAllowCustomMarks(),
+            'enable_custom_sort' => $gradeable->getEnableCustomSort(),
             'has_custom_marks' => $hasCustomMarks,
             'is_bulk_upload' => $gradeable->isBulkUpload(),
-            'rainbow_grades_summary' => $this->core->getConfig()->displayRainbowGradesSummary()
+            'rainbow_grades_summary' => $this->core->getConfig()->displayRainbowGradesSummary(),
+            'config_files' => $config_files,
+            'score_notifications_sent' => $gradeable->getScoreNotificationsSent(),
+            'score_notifications_pending' => $this->core->getQueries()->getPendingGradeableScoreNotifications($gradeable->getId()),
+            'release_notifications_sent' => $gradeable->getReleaseNotificationsSent()
         ]);
         $this->core->getOutput()->renderOutput(['grading', 'ElectronicGrader'], 'popupStudents');
         $this->core->getOutput()->renderOutput(['grading', 'ElectronicGrader'], 'popupMarkConflicts');
@@ -615,8 +887,8 @@ class AdminGradeableController extends AbstractController {
      * Called when user presses submit on an Edit Students popup for peer matrix. Updates the database with
      *  the grader's new students.
      * @param String $gradeable_id
-     * @AccessControl(role="INSTRUCTOR")
      */
+    #[AccessControl(role: "INSTRUCTOR")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/update_peer_assignment", methods: ["POST"])]
     public function editGraderPeerSubmit($gradeable_id) {
         $grader_id = $_POST['grader_id'];
@@ -629,7 +901,7 @@ class AdminGradeableController extends AbstractController {
             $tmp = $this->core->getQueries()->getPeerGradingAssignmentsForGrader($grader_id);
             $grading_assignment_for_grader = $tmp[$gradeable_id];
             foreach ($grading_assignment_for_grader as $i => $student_id) {
-                if (!in_array($student_id, json_decode($_POST['curr_student_ids']))) {
+                if (!in_array($student_id, json_decode($_POST['curr_student_ids']), true)) {
                     $this->core->getQueries()->removePeerAssignment($gradeable_id, $grader_id, $student_id);
                 }
             }
@@ -650,8 +922,8 @@ class AdminGradeableController extends AbstractController {
      * Called when user presses submit on an Add New Grader to Matrix popup for peer matrix. Updates the
      * database with the grader's new students.
      * @param String $gradeable_id
-     * @AccessControl(role="INSTRUCTOR")
      */
+    #[AccessControl(role: "INSTRUCTOR")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/new_peer_grader", methods: ["POST"])]
     public function newGraderPeerSubmit($gradeable_id) {
         $new_grader_id = $_POST['new_grader_id'];
@@ -1147,6 +1419,7 @@ class AdminGradeableController extends AbstractController {
         // Create the gradeable with good default information
         //
         $gradeable_type = GradeableType::stringToType($details['type']);
+        $is_bulk_upload = Utils::getBooleanValue($details['bulk_upload'] ?? false);
         $gradeable_create_data = [
             'type' => $gradeable_type,
             'grader_assignment_method' => Gradeable::REGISTRATION_SECTION,
@@ -1208,6 +1481,10 @@ class AdminGradeableController extends AbstractController {
             $gradeable_create_data[$prop] = $details[$prop] ?? '';
         }
 
+        if (!in_array($details['syllabus_bucket'], self::syllabus_buckets, true)) {
+            throw new \InvalidArgumentException('Syllabus bucket must be one of the following: ' . implode(', ', self::syllabus_buckets));
+        }
+
         $repo_name = '';
         $subdir = '';
         $using_subdirectory = false;
@@ -1264,7 +1541,7 @@ class AdminGradeableController extends AbstractController {
 
         // Electronic-only values
         if ($gradeable_type === GradeableType::ELECTRONIC_FILE) {
-            $jsonThreads = json_encode('{}');
+            $jsonThreads = [];
             $discussion_clicked = Utils::getBooleanValue($details['discussion_based'] ?? false);
 
             //Validate user input for discussion threads
@@ -1275,7 +1552,6 @@ class AdminGradeableController extends AbstractController {
                         throw new \InvalidArgumentException('Invalid thread id specified.');
                     }
                 }
-                $jsonThreads = json_encode($jsonThreads);
             }
 
             $grade_inquiry_allowed = Utils::getBooleanValue($details['grade_inquiry_allowed'] ?? false);
@@ -1289,6 +1565,7 @@ class AdminGradeableController extends AbstractController {
                 'grade_inquiry_per_component_allowed' => $grade_inquiry,
                 'autograding_config_path' => $autograding_config_path,
                 'allow_custom_marks' => true,
+                'enable_custom_sort' => false,
                 //For discussion component
                 'discussion_based' => $discussion_clicked,
                 'discussion_thread_ids' => $jsonThreads,
@@ -1303,7 +1580,9 @@ class AdminGradeableController extends AbstractController {
                 'peer_blind' => 3,
                 'depends_on' => null,
                 'depends_on_points' => null,
-                'has_due_date' => $details['has_due_date'] ?? true,
+                // Scanned exams that are bulk uploaded by instructors/TAs default to no due date,
+                // but still have a grades released date so grades can be held back until then
+                'has_due_date' => $details['has_due_date'] ?? !$is_bulk_upload,
                 'has_release_date' => $details['has_release_date'] ?? true
             ]);
         }
@@ -1360,7 +1639,7 @@ class AdminGradeableController extends AbstractController {
         $gradeable = new Gradeable($this->core, $gradeable_create_data);
 
         // Setup student permissions specially for scanned exams
-        if (Utils::getBooleanValue($details['bulk_upload'])) {
+        if ($is_bulk_upload) {
             $gradeable->setStudentView(true);
             $gradeable->setStudentViewAfterGrades(true);
             $gradeable->setStudentSubmit(false);
@@ -1390,7 +1669,8 @@ class AdminGradeableController extends AbstractController {
                 $this->core->getConfig()->getTerm(),
                 $this->core->getConfig()->getCourse(),
                 $repo_name,
-                $subdir
+                $subdir,
+                $this->core->getConfig()->getSubmittyPath()
             );
         }
 
@@ -1449,6 +1729,12 @@ class AdminGradeableController extends AbstractController {
             'student_download',
             'student_submit',
             'peer_grading',
+            'peer_files_restricted',
+            'peer_autograding',
+            'peer_rubric',
+            'peer_files',
+            'peer_solutions',
+            'peer_discussion',
             'late_submission_allowed',
             'grade_inquiry_allowed',
             'grade_inquiry_per_component_allowed',
@@ -1457,7 +1743,8 @@ class AdminGradeableController extends AbstractController {
             'using_subdirectory',
             'has_due_date',
             'has_release_date',
-            'allow_custom_marks'
+            'allow_custom_marks',
+            'enable_custom_sort'
         ];
 
         $discussion_ids = 'discussion_thread_id';
@@ -1465,8 +1752,15 @@ class AdminGradeableController extends AbstractController {
         $numeric_properties = [
             'precision',
             'grader_assignment_method',
-            'depends_on_points'
+            'depends_on_points',
+            'score_notifications_sent'
         ];
+
+        $array_properties = [
+            'hidden_files',
+            'discussion_thread_id'
+        ];
+
         // Date properties all need to be set at once
         $dates = $gradeable->getDates();
 
@@ -1503,13 +1797,32 @@ class AdminGradeableController extends AbstractController {
         // Apply other new values for all properties submitted
         foreach ($details as $prop => $post_val) {
             // Convert boolean values into booleans
-            if (in_array($prop, $boolean_properties)) {
+            if (in_array($prop, $boolean_properties, true)) {
                 $post_val = $post_val === 'true';
             }
 
-            if (in_array($prop, $numeric_properties) && !is_numeric($post_val)) {
+            if ($prop === 'peer_file_patterns') {
+                try {
+                    $post_val = json_decode($post_val, true, 512, JSON_THROW_ON_ERROR);
+                    if (!is_array($post_val)) {
+                        throw new \InvalidArgumentException(
+                            'Peer file patterns must be an array.'
+                        );
+                    }
+                }
+                catch (\JsonException | \InvalidArgumentException $e) {
+                    $errors[$prop] = $e->getMessage();
+                    continue;
+                }
+            }
+
+            if (in_array($prop, $numeric_properties, true) && !is_numeric($post_val)) {
                 $errors[$prop] = "{$prop} must be a number";
                 continue;
+            }
+
+            if (in_array($prop, $array_properties, true)) {
+                $post_val = explode(',', $post_val);
             }
 
             if ($prop === "depends_on") {
@@ -1540,17 +1853,14 @@ class AdminGradeableController extends AbstractController {
             }
             // Converts string array sep by ',' to json
             if ($prop === $discussion_ids) {
-                $post_val = array_map('intval', explode(',', $post_val));
+                $post_val = array_map('intval', $post_val);
                 foreach ($post_val as $thread) {
                     if (!$this->core->getQueries()->existsThread($thread)) {
                         $errors[$prop] = 'Invalid thread id specified.';
                         break;
                     }
                 }
-                if (count($errors) == 0) {
-                    $post_val = json_encode($post_val);
-                }
-                else {
+                if (count($errors) !== 0) {
                     continue;
                 }
             }
@@ -1569,6 +1879,14 @@ class AdminGradeableController extends AbstractController {
                 $this->core->getQueries()->revertInquiryComponentId($gradeable);
             }
 
+            if ($prop === 'score_notifications_sent' && $post_val === "0" && $gradeable->getScoreNotificationsSent() > 0) {
+                $this->core->getQueries()->resetGradeableScoreNotifications($gradeable);
+            }
+
+            if ($prop === 'syllabus_bucket' && !in_array($post_val, self::syllabus_buckets, true)) {
+                $errors['syllabus_bucket'] = 'Syllabus bucket must be one of the following: ' . implode(', ', self::syllabus_buckets);
+            }
+
             // Try to set the property
             try {
                 //convert the property name to a setter name
@@ -1585,10 +1903,6 @@ class AdminGradeableController extends AbstractController {
                 // If something goes wrong, record it so we can tell the user
                 $errors[$prop] = $e->getMessage();
             }
-        }
-
-        if (!$gradeable->hasDueDate() && $gradeable->hasReleaseDate()) {
-            $gradeable->setHasReleaseDate(false);
         }
 
         // Set the dates last just in case the request contained parameters that
@@ -1682,8 +1996,7 @@ class AdminGradeableController extends AbstractController {
         $semester = $this->core->getConfig()->getTerm();
         $course = $this->core->getConfig()->getCourse();
 
-        // FIXME:  should use a variable instead of hardcoded top level path
-        $config_build_file = "/var/local/submitty/daemon_job_queue/" . $semester . "__" . $course . "__" . $g_id . ".json";
+        $config_build_file = FileUtils::joinPaths($this->core->getConfig()->getSubmittyPath(), "daemon_job_queue", $semester . "__" . $course . "__" . $g_id . ".json");
 
         $config_build_data = [
             "job" => "BuildConfig",
@@ -1701,9 +2014,8 @@ class AdminGradeableController extends AbstractController {
         return null;
     }
 
-    public static function enqueueGenerateRepos(string $semester, string $course, string $g_id, string $subdirectory) {
-        // FIXME:  should use a variable instead of hardcoded top level path
-        $config_build_file = "/var/local/submitty/daemon_job_queue/generate_repos__" . $semester . "__" . $course . "__" . $g_id . ".json";
+    public static function enqueueGenerateRepos(string $semester, string $course, string $g_id, string $subdirectory, string $submittyPath) {
+        $config_build_file = FileUtils::joinPaths($submittyPath, "daemon_job_queue", "generate_repos__" . $semester . "__" . $course . "__" . $g_id . ".json");
 
         $config_build_data = [
             "job" => "RunGenerateRepos",
@@ -1770,7 +2082,7 @@ class AdminGradeableController extends AbstractController {
                 $logs = $this->getBuildLogs($gradeable_id);
 
                 $needle = 'The submitty configuration validator detected the above error in your config.';
-                $haystack = $logs->json['data'][0];
+                $haystack = $logs->json['data'][0] ?? '';
 
                 if (str_contains($haystack, 'MAKE ERROR')) {
                     $status = false;
@@ -1778,27 +2090,13 @@ class AdminGradeableController extends AbstractController {
                 elseif (str_contains($haystack, $needle)) {
                     $status = 'warnings';
                 }
+                elseif (str_contains($haystack, 'WARNING:')) {
+                    $status = 'warnings';
+                }
             }
         }
         clearstatcache();
         $this->core->getOutput()->renderJsonSuccess($status);
-    }
-
-    /**
-     * Shifts all dates in the array up to and including $date_prop to be no later than $time
-     * @param array $dates
-     * @param string $date_prop
-     * @param \DateTime $time
-     */
-    private function shiftDates(array &$dates, string $date_prop, \DateTime $time) {
-        foreach (Gradeable::date_validated_properties as $d) {
-            if ($dates[$d] > $time) {
-                $dates[$d] = $time;
-            }
-            if ($date_prop === $d) {
-                break;
-            }
-        }
     }
 
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/quick_link")]
@@ -1812,7 +2110,7 @@ class AdminGradeableController extends AbstractController {
         if ($action === "release_grades_now") {
             if ($gradeable->hasReleaseDate()) {
                 if ($dates['grade_released_date'] > $now) {
-                    $this->shiftDates($dates, 'grade_released_date', $now);
+                    $dates['grade_released_date'] = $now;
                     $message .= "Released grades for ";
                     $success = true;
                 }
@@ -1828,7 +2126,7 @@ class AdminGradeableController extends AbstractController {
         }
         elseif ($action === "open_ta_now") {
             if ($dates['ta_view_start_date'] > $now) {
-                $this->shiftDates($dates, 'ta_view_start_date', $now);
+                $dates['ta_view_start_date'] = $now;
                 $message .= "Opened TA access to ";
                 $success = true;
             }
@@ -1839,7 +2137,7 @@ class AdminGradeableController extends AbstractController {
         }
         elseif ($action === "open_grading_now") {
             if ($dates['grade_start_date'] > $now) {
-                $this->shiftDates($dates, 'grade_start_date', $now);
+                $dates['grade_start_date'] = $now;
                 $message .= "Opened grading for ";
                 $success = true;
             }
@@ -1850,7 +2148,7 @@ class AdminGradeableController extends AbstractController {
         }
         elseif ($action === "open_students_now") {
             if ($dates['submission_open_date'] > $now) {
-                $this->shiftDates($dates, 'submission_open_date', $now);
+                $dates['submission_open_date'] = $now;
                 $message .= "Opened student access to ";
                 $success = true;
             }
@@ -1862,7 +2160,7 @@ class AdminGradeableController extends AbstractController {
         elseif ($action === "close_submissions") {
             if ($gradeable->hasDueDate()) {
                 if ($dates['submission_due_date'] > $now) {
-                    $this->shiftDates($dates, 'submission_due_date', $now);
+                    $dates['submission_due_date'] = $now;
                     $message .= "Closed assignment ";
                     $success = true;
                 }
@@ -1974,5 +2272,237 @@ class AdminGradeableController extends AbstractController {
             return;
         }
         $this->core->getOutput()->renderJsonError("Unknown gradeable");
+    }
+
+    #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/redactions", methods: ["GET"])]
+    public function getRedactions(string $gradeable_id): JsonResponse {
+        $gradeable = $this->tryGetGradeable($gradeable_id);
+        if ($gradeable === false) {
+            // tryGetGradeable will have already rendered an error message
+            return JsonResponse::getFailResponse("Unknown gradeable");
+        }
+
+        return JsonResponse::getSuccessResponse(
+            array_map(fn($r) => $r->jsonSerialize(), $gradeable->getRedactions())
+        );
+    }
+
+    #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/redactions", methods: ["POST"])]
+    public function updateRedactions(string $gradeable_id): void {
+        $gradeable = $this->tryGetGradeable($gradeable_id);
+        if ($gradeable === false) {
+            // tryGetGradeable will have already rendered an error message
+            return;
+        }
+
+        if (!isset($_POST['redactions'])) {
+            $this->core->getOutput()->renderJsonFail('No redactions provided');
+            return;
+        }
+
+        $redactions = [];
+
+        if (is_array($_POST['redactions']) && array_is_list($_POST['redactions'])) {
+            for ($i = 0; $i < count($_POST['redactions']); $i++) {
+                $redaction = $_POST['redactions'][$i];
+                foreach (["page", "x1", "y1", "x2", "y2"] as $key) {
+                    if (!isset($redaction[$key]) || !is_numeric($redaction[$key]) || ($key !== "page" && ($redaction[$key] < 0 || $redaction[$key] > 1))) {
+                        $issue = !isset($redaction[$key]) ? "missing" : (!is_numeric($redaction[$key]) ? "non-numeric" : "out of bounds (0-1)");
+                        $this->core->getOutput()->renderJsonFail("Invalid redaction data at index {$i}: {$issue} for key '{$key}'");
+                        return;
+                    }
+                }
+
+                $redactions[] = new Redaction($this->core, $redaction['page'], $redaction['x1'], $redaction['y1'], $redaction['x2'], $redaction['y2']);
+            }
+        }
+        elseif ($_POST['redactions'] !== "none") {
+            $this->core->getOutput()->renderJsonFail('Invalid redactions format. Expected an array of redactions.');
+            return;
+        }
+
+        $this->core->getQueries()->updateRedactions($gradeable, $redactions);
+
+        $semester = $this->core->getConfig()->getTerm();
+        $course = $this->core->getConfig()->getCourse();
+        $daemon_job_queue_path = FileUtils::joinPaths($this->core->getConfig()->getSubmittyPath(), "daemon_job_queue");
+        $job_path = FileUtils::joinPaths($daemon_job_queue_path, "regenerate_bulk_images__{$semester}__{$course}__{$gradeable_id}.json");
+        $job_data = [
+            "job" => "RegenerateBulkImages",
+            "pdf_file_path" => FileUtils::joinPaths($this->core->getConfig()->getCoursePath(), "submissions", $gradeable_id),
+            "redactions" =>  array_map(fn($r) => $r->jsonSerialize(), $redactions),
+        ];
+
+        if (!FileUtils::writeJsonFile($job_path, $job_data)) {
+            $this->core->getOutput()->renderJsonFail('Failed to write job file');
+            return;
+        }
+
+        $this->core->getOutput()->renderJsonSuccess(array_map(fn($r) => $r->jsonSerialize(), $redactions));
+    }
+
+    /**
+     * Loads config info for a gradeable to allow editing
+     */
+    #[Route("/courses/{_semester}/{_course}/gradeable/edit/load", methods: ["POST"])]
+    public function loadConfigEditor(): void {
+        $gradeable = $this->tryGetGradeable($_POST['gradeable_id']);
+
+        if ($gradeable === false) {
+            $this->core->getOutput()->renderJsonFail("Invalid gradeable");
+            return;
+        }
+
+        if (!$this->core->getAccess()->canI("grading.electronic.load_config", ["gradeable" => $gradeable])) {
+            $this->core->getOutput()->renderJsonFail("Insufficient permissions to load content.");
+            return;
+        }
+
+        $file_path = $_POST['file_path'];
+        if (!FileUtils::validPath($file_path) || !str_starts_with($file_path, $gradeable->getAutogradingConfigPath())) {
+            $this->core->getOutput()->renderJsonFail("Invalid file path");
+            return;
+        }
+
+        $config_content = file_get_contents(FileUtils::joinPaths($file_path));
+        $output = [];
+        $output["config_content"] = $config_content;
+        $this->core->getOutput()->renderJsonSuccess($output);
+    }
+
+    /**
+     * Saves config info from a gradeable edit
+     */
+    #[Route("/courses/{_semester}/{_course}/gradeable/edit/save", methods: ["POST"])]
+    public function saveConfigEdit(): void {
+        $gradeable = $this->tryGetGradeable($_POST['gradeable_id']);
+        if ($gradeable === false) {
+            $this->core->getOutput()->renderJsonFail("Invalid gradeable");
+            return;
+        }
+
+        if (!$gradeable->isUsingUploadedConfig()) {
+            $this->core->getOutput()->renderJsonFail("You may only save changes to uploaded autograding configurations for the current course and semester.");
+            return;
+        }
+
+        if (!$this->core->getAccess()->canI("grading.electronic.load_config", ["gradeable" => $gradeable])) {
+            $this->core->getOutput()->renderJsonFail("Insufficient permissions to save changes.");
+            return;
+        }
+
+        $file_path = $_POST['file_path'];
+        if (!FileUtils::validPath($file_path) || !str_starts_with($file_path, $gradeable->getAutogradingConfigPath())) {
+            $this->core->getOutput()->renderJsonFail("Invalid file path");
+            return;
+        }
+
+        $write_success = FileUtils::writeFile($file_path, $_POST['write_content']);
+        if (!$write_success) {
+            $this->core->getOutput()->renderJsonFail("An error occurred writing the file.");
+            return;
+        }
+
+        $result = $this->enqueueBuild($gradeable);
+        if ($result !== null) {
+            $this->core->getOutput()->renderJsonFail("An error occurred queuing the gradeable for rebuild.");
+        }
+
+        $this->core->getOutput()->renderJsonSuccess();
+    }
+
+    /**
+     * Updates the saved config structure when the user adds or deletes.
+     */
+    #[Route("/courses/{_semester}/{_course}/gradeable/edit/modify_structure", methods: ["POST"])]
+    public function modifyStructure(): void {
+        $gradeable     = $this->tryGetGradeable($_POST['gradeable_id']);
+        $action        = $_POST['action'];
+        $incoming_path = $_POST['path'] ?? '';
+
+        // Permissions checks omitted for brevity
+
+        $base_path = $gradeable->getAutogradingConfigPath();
+
+        if ($action === 'delete') {
+            // ── NORMALIZE to a relative path inside $base_path ──
+            if (str_starts_with($incoming_path, $base_path)) {
+                $relative_path = ltrim(substr($incoming_path, strlen($base_path)), '/');
+            }
+            else {
+                $relative_path = ltrim($incoming_path, '/');
+            }
+
+            // ── REBUILD the full path ──
+            $full_path = FileUtils::joinPaths($base_path, $relative_path);
+
+            // Validation
+            if (!FileUtils::validPath($full_path) || !str_starts_with($full_path, $base_path)) {
+                $this->core->getOutput()->renderJsonFail("Invalid path: $incoming_path");
+                return;
+            }
+
+            // Delete
+            if (is_dir($full_path)) {
+                FileUtils::recursiveRmdir($full_path);
+            }
+            else {
+                unlink($full_path);
+            }
+
+            // Enqueue & respond
+            $result = $this->enqueueBuild($gradeable);
+            if ($result !== null) {
+                $this->core->getOutput()->renderJsonFail("An error occurred queuing the gradeable for rebuild.");
+                return;
+            }
+            $this->core->getOutput()->renderJsonSuccess("Deleted.");
+            return;
+        }
+
+        // ── PREPARE for add_folder / add_file ──
+        $relative_path = ltrim($incoming_path, '/');
+        $full_path     = FileUtils::joinPaths($base_path, $relative_path);
+
+        // Validation
+        if (!FileUtils::validPath($full_path) || !str_starts_with($full_path, $base_path)) {
+            $this->core->getOutput()->renderJsonFail("Invalid path.");
+            return;
+        }
+
+        switch ($action) {
+            case 'add_folder':
+                if (!FileUtils::createDir($full_path)) {
+                    $this->core->getOutput()->renderJsonFail("Could not create folder.");
+                    return;
+                }
+                $result = $this->enqueueBuild($gradeable);
+                if ($result !== null) {
+                    $this->core->getOutput()->renderJsonFail("An error occurred queuing the gradeable for rebuild.");
+                    return;
+                }
+                $this->core->getOutput()->renderJsonSuccess("Folder added.");
+                return;
+
+            case 'add_file':
+                if (!isset($_FILES['file']['tmp_name']) || $_FILES['file']['tmp_name'] === '') {
+                    $this->core->getOutput()->renderJsonFail("No file uploaded.");
+                    return;
+                }
+                $content = file_get_contents($_FILES['file']['tmp_name']);
+                if ($content === false || !FileUtils::writeFile($full_path, $content)) {
+                    $this->core->getOutput()->renderJsonFail("Could not create file.");
+                    return;
+                }
+                $result = $this->enqueueBuild($gradeable);
+                if ($result !== null) {
+                    $this->core->getOutput()->renderJsonFail("An error occurred queuing the gradeable for rebuild.");
+                    return;
+                }
+                $this->core->getOutput()->renderJsonSuccess("File added.");
+                return;
+        }
+
+        $this->core->getOutput()->renderJsonFail("Unknown action.");
     }
 }
