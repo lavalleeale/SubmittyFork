@@ -3,6 +3,9 @@ on:
   pull_request:
     types: [opened]
 
+permissions:
+  contents: read
+
 jobs:
   firstPrReply:
     name: First PR Open
@@ -13,14 +16,13 @@ jobs:
 
     steps:
       - name: Checkout main repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check if this is user's first PR
         id: check-first-pr
         run: |
-          PR_NUMBER=${{ github.event.pull_request.number }}
-          SIX_MONTHS_AGO=$(date -d '1 second ago' +%Y-%m-%d)
-          FIRST_PR=$(gh pr list --author "$USERNAME" --state all --search "created:>$SIX_MONTHS_AGO" --limit 1 | wc -l | xargs -I {} test {} -eq 1 && echo "false" || echo "true")
+          SIX_MONTHS_AGO=$(date -d '6 months ago' +%Y-%m-%d)
+          FIRST_PR=$(gh pr list --author "$USERNAME" --state all --search "created:>=$SIX_MONTHS_AGO" --limit 1 | wc -l | xargs -I {} test {} -eq 1 && echo "false" || echo "true")
           echo "first_pr=$FIRST_PR" >> $GITHUB_ENV
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -29,11 +31,11 @@ jobs:
       - name: Check for existing bot comments
         id: check-comments
         run: |
-          PR_NUMBER=${{ github.event.pull_request.number }}
           BOT_COMMENT_EXISTS=$(gh pr view "$PR_NUMBER" --json comments --jq '.comments[].body' | grep -q "Hi @$USERNAME," && echo "true" || echo "false")
           echo "bot_comment_exists=$BOT_COMMENT_EXISTS" >> $GITHUB_ENV
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           USERNAME: ${{ github.event.pull_request.user.login }}
 
       - name: First PR Open

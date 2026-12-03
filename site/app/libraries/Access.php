@@ -7,6 +7,8 @@ use app\models\gradeable\GradedGradeable;
 use app\models\gradeable\Submitter;
 use app\models\GradingSection;
 use app\models\User;
+use app\entities\poll\Poll;
+use app\libraries\FileUtils;
 use InvalidArgumentException;
 
 class Access {
@@ -73,6 +75,9 @@ class Access {
     /** Check that the course status is such that the user can view the course */
     const CHECK_COURSE_STATUS           = 1 << 18;
 
+    /** Allow access to annotated files if the user owns the file (for view_annotated_file parameter) */
+    const ALLOW_ANNOTATED_FILE_OWNER    = 1 << 19;
+
     /** If the current set of flags requires the "gradeable" (type Gradeable) argument */
     const REQUIRE_ARG_GRADEABLE         = 1 << 24;
     /** If the current set of flags requires the "component" (type GradeableComponent) argument */
@@ -87,6 +92,8 @@ class Access {
     const REQUIRE_FORUM_SAME_STUDENT    = 1 << 29;
     const CHECK_PEER_AUTOGRADING         = 1 << 30;
     const CHECK_PEER_SOLUTIONS           = 1 << 31;
+    const REQUIRE_ARG_POLL               = 1 << 32;
+    const POLL_CHECK_HISTOGRAM           = 1 << 33;
 
 
     // Broader user group access cases since generally actions are "minimum this group"
@@ -139,6 +146,8 @@ class Access {
         $this->permissions["grading.electronic.grade.if_no_sections_exist"] = self::ALLOW_MIN_INSTRUCTOR;
         $this->permissions["grading.electronic.save_mark"] = self::CHECK_CSRF | self::ALLOW_MIN_LIMITED_ACCESS_GRADER | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_GRADEABLE_MIN_GROUP;
         $this->permissions["grading.electronic.save_component"] = self::CHECK_CSRF | self::ALLOW_MIN_INSTRUCTOR;
+        $this->permissions["grading.electronic.load_config"] = self::CHECK_CSRF | self::ALLOW_MIN_INSTRUCTOR;
+        $this->permissions["grading.electronic.save_config"] = self::CHECK_CSRF | self::ALLOW_MIN_INSTRUCTOR;
         $this->permissions["grading.electronic.add_component"] = self::CHECK_CSRF | self::ALLOW_MIN_INSTRUCTOR;
         $this->permissions["grading.electronic.delete_component"] = self::CHECK_CSRF | self::ALLOW_MIN_INSTRUCTOR;
         $this->permissions["grading.electronic.save_graded_component"] = self::CHECK_CSRF | self::ALLOW_MIN_STUDENT | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_PEER_ASSIGNMENT_STUDENT | self::CHECK_HAS_SUBMISSION | self::CHECK_COMPONENT_PEER_STUDENT;
@@ -157,10 +166,10 @@ class Access {
         $this->permissions["grading.electronic.verify_all"] = self::CHECK_CSRF | self::ALLOW_MIN_FULL_ACCESS_GRADER;
         $this->permissions["grading.electronic.silent_edit"] = self::ALLOW_MIN_INSTRUCTOR;
         $this->permissions["grading.electronic.export_components"] = self::ALLOW_MIN_INSTRUCTOR; // this doesn't need to be instructor, but they're the only ones who will do this
-        $this->permissions["grading.electronic.grade_inquiry"] = self::ALLOW_MIN_STUDENT | self::CHECK_GRADING_SECTION_GRADER | self::ALLOW_SELF_GRADEABLE | self::ALLOW_LIMITED_ACCESS_GRADER;
+        $this->permissions["grading.electronic.grade_inquiry"] = self::ALLOW_MIN_LIMITED_ACCESS_GRADER | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_PEER_ASSIGNMENT_STUDENT;
 
         $this->permissions["autograding.load_checks"] = self::ALLOW_MIN_STUDENT | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_PEER_ASSIGNMENT_STUDENT | self::ALLOW_SELF_GRADEABLE;
-        $this->permissions["autograding.show_hidden_cases"] = self::ALLOW_MIN_LIMITED_ACCESS_GRADER | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER;
+        $this->permissions["autograding.show_hidden_cases"] = self::ALLOW_MIN_STUDENT | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::ALLOW_SELF_GRADEABLE;
 
 
         $this->permissions["grading.simple"] = self::ALLOW_MIN_LIMITED_ACCESS_GRADER;
@@ -193,7 +202,7 @@ class Access {
         $this->permissions["path.read.forum_attachments"] = self::ALLOW_MIN_STUDENT;
         $this->permissions["path.read.results"] = self::ALLOW_MIN_LIMITED_ACCESS_GRADER | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_HAS_SUBMISSION;
         $this->permissions["path.read.results_public"] = self::ALLOW_MIN_STUDENT | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_PEER_ASSIGNMENT_STUDENT | self::ALLOW_SELF_GRADEABLE | self::CHECK_HAS_SUBMISSION | self::CHECK_STUDENT_VIEW | self::CHECK_STUDENT_SUBMIT;
-        $this->permissions["path.read.submissions"] = self::ALLOW_MIN_STUDENT | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_PEER_ASSIGNMENT_STUDENT | self::ALLOW_SELF_GRADEABLE | self::CHECK_HAS_SUBMISSION | self::CHECK_STUDENT_VIEW | self::CHECK_STUDENT_DOWNLOAD;
+        $this->permissions["path.read.submissions"] = self::ALLOW_MIN_STUDENT | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_PEER_ASSIGNMENT_STUDENT | self::ALLOW_SELF_GRADEABLE | self::CHECK_HAS_SUBMISSION | self::CHECK_STUDENT_VIEW | self::CHECK_STUDENT_DOWNLOAD | self::ALLOW_ANNOTATED_FILE_OWNER;
         $this->permissions["path.read.attachments"] = self::ALLOW_MIN_STUDENT | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_PEER_ASSIGNMENT_STUDENT | self::ALLOW_SELF_GRADEABLE | self::CHECK_HAS_SUBMISSION | self::CHECK_STUDENT_VIEW;
         $this->permissions["path.read.rainbow_grades"] = self::ALLOW_INSTRUCTOR | self::CHECK_FILE_DIRECTORY | self::CHECK_FILE_EXISTS;
         $this->permissions["path.read.submission_versions"] = self::ALLOW_MIN_LIMITED_ACCESS_GRADER | self::CHECK_GRADEABLE_MIN_GROUP | self::CHECK_GRADING_SECTION_GRADER | self::CHECK_HAS_SUBMISSION;
@@ -203,6 +212,7 @@ class Access {
         $this->permissions["path.write.split_pdf"] = self::ALLOW_MIN_FULL_ACCESS_GRADER | self::CHECK_CSRF;
         $this->permissions["path.write.uploads"] = self::ALLOW_MIN_INSTRUCTOR | self::CHECK_CSRF;
         $this->permissions["path.write.site"] = self::ALLOW_MIN_INSTRUCTOR | self::CHECK_CSRF;
+        $this->permissions["path.write.submissions_processed"] = self::DENY_ALL;
         $this->permissions["path.write.checkout"] = self::DENY_ALL | self::CHECK_CSRF;
         $this->permissions["path.write.results"] = self::DENY_ALL | self::CHECK_CSRF;
         $this->permissions["path.write.results_public"] = self::DENY_ALL | self::CHECK_CSRF;
@@ -219,6 +229,9 @@ class Access {
         $this->permissions["forum.modify_announcement"] = self::ALLOW_MIN_FULL_ACCESS_GRADER | self::CHECK_CSRF;
         $this->permissions["forum.modify_post"] = self::ALLOW_MIN_STUDENT | self::CHECK_CSRF | self::REQUIRE_FORUM_SAME_STUDENT;
         $this->permissions["forum.merge_thread"] = self::ALLOW_MIN_LIMITED_ACCESS_GRADER | self::CHECK_CSRF;
+
+        $this->permissions["poll.view"] = self::ALLOW_MIN_STUDENT | self::REQUIRE_ARG_POLL;
+        $this->permissions["poll.view.histogram"] = self::ALLOW_MIN_STUDENT | self::REQUIRE_ARG_POLL | self::POLL_CHECK_HISTOGRAM;
 
         $this->permissions["admin.wrapper"] = self::ALLOW_MIN_INSTRUCTOR;
     }
@@ -239,14 +252,6 @@ class Access {
             //Extra permissions checking to be done when doing various actions. When canUserAccessFile is
             // called with a key from this array, canUser will be called with the value. Any parsed args from
             // the subparts array will be passed.
-            "permissions" => [
-                "path.read" => "path.read.submissions",
-                "path.write" => "path.write.submissions",
-            ]
-        ];
-        $this->directories["annotated_pdfs"] = [
-            "base" => $this->core->getConfig()->getCoursePath() . "/annotated_pdfs",
-            "subparts" => ["gradeable", "submitter", "version"],
             "permissions" => [
                 "path.read" => "path.read.submissions",
                 "path.write" => "path.write.submissions",
@@ -292,6 +297,14 @@ class Access {
             "permissions" => [
                 "path.read" => "path.read.submission_versions",
                 "path.write" => "path.write.submission_versions"
+            ]
+        ];
+        $this->directories["submissions_processed"] = [
+            "base" => $this->core->getConfig()->getCoursePath() . "/submissions_processed",
+            "subparts" => ["gradeable", "submitter", "version"],
+            "permissions" => [
+                "path.read" => "path.read.submissions",
+                "path.write" => "path.write.submissions_processed"
             ]
         ];
         $this->directories["results"] = [
@@ -439,6 +452,9 @@ class Access {
         $graded_gradeable = null;
         /** @var Gradeable|null $gradeable */
         $gradeable = null;
+
+        $peer_only_staff_grader = false;
+
         if (self::checkBits($checks, self::REQUIRE_ARG_GRADEABLE)) {
             if (array_key_exists("graded_gradeable", $args)) {
                 $graded_gradeable = $args["graded_gradeable"];
@@ -455,29 +471,30 @@ class Access {
             // we can't just immediately return false.
             $grading_checks = true;
 
+            $peer_only_staff_grader = $gradeable !== null && $gradeable->hasPeerComponent() && $user !== null && $user->accessGrading() && !$this->checkGroupPrivilege($group, $gradeable->getMinGradingGroup());
             if ($grading_checks && self::checkBits($checks, self::CHECK_GRADEABLE_MIN_GROUP)) {
                 //Make sure they meet the minimum requirements
                 if (!$this->checkGroupPrivilege($group, $gradeable->getMinGradingGroup())) {
                     if (
-                        //Full access graders are allowed to view submissions if there is no manual grading
                         !($group === User::GROUP_FULL_ACCESS_GRADER && !$gradeable->isTaGrading())
                         &&
-                        //Students are allowed to see this if its a peer graded assignment
                         !(($group === User::GROUP_STUDENT && $gradeable->hasPeerComponent()) && $gradeable->getGradeStartDate() <= $this->core->getDateTimeNow())
+                        &&
+                        !($peer_only_staff_grader
+                            && $gradeable->getGradeStartDate() <= $this->core->getDateTimeNow())
                     ) {
-                        //Otherwise, you're not allowed
                         $grading_checks = false;
                     }
                 }
             }
 
             if ($grading_checks && self::checkBits($checks, self::CHECK_HAS_SUBMISSION)) {
-                if ($graded_gradeable !== null && $graded_gradeable->getAutoGradedGradeable()->getActiveVersion() <= 0) {
+                if ($graded_gradeable !== null && $graded_gradeable->getAutoGradedGradeable()->getHighestVersion() <= 0) {
                     $grading_checks = false;
                 }
             }
 
-            if ($grading_checks && self::checkBits($checks, self::CHECK_GRADING_SECTION_GRADER) && $group === User::GROUP_LIMITED_ACCESS_GRADER) {
+            if ($grading_checks && self::checkBits($checks, self::CHECK_GRADING_SECTION_GRADER) && $group === User::GROUP_LIMITED_ACCESS_GRADER && !$peer_only_staff_grader) {
                 //Check their grading section
                 if (array_key_exists("section", $args)) {
                     if (!$this->isSectionInGradingSections($gradeable, $args["section"], $user)) {
@@ -495,10 +512,28 @@ class Access {
                 }
             }
 
-            if ($grading_checks && self::checkBits($checks, self::CHECK_PEER_ASSIGNMENT_STUDENT) && $group === User::GROUP_STUDENT) {
+            if ($grading_checks && self::checkBits($checks, self::CHECK_PEER_ASSIGNMENT_STUDENT) && ($group === User::GROUP_STUDENT || $peer_only_staff_grader)) {
                 //Check their peer assignment
                 if (!$this->isGradedGradeableInPeerAssignment($gradeable, $graded_gradeable, $user)) {
                     $grading_checks = false;
+                }
+                if ($grading_checks && ($args['dir'] ?? null) === 'submissions' && isset($args['path']) && $gradeable->getPeerFilesRestricted()) {
+                    $submission_base = FileUtils::joinPaths($this->core->getConfig()->getCoursePath(), 'submissions', $gradeable->getId(), $graded_gradeable->getSubmitter()->getId());
+                    $normalized_path = str_replace('\\', '/', $args['path']);
+                    $normalized_base = rtrim(str_replace('\\', '/', $submission_base), '/');
+                    if (!str_starts_with($normalized_path, $normalized_base . '/')) {
+                        $grading_checks = false;
+                    }
+                    else {
+                        $relative_path = ltrim(substr($normalized_path, strlen($normalized_base)), '/');
+                        // The first path section is the submission version.
+                        $relative_parts = explode('/', $relative_path);
+                        array_shift($relative_parts);
+                        $relative_path = implode('/', $relative_parts);
+                        if (!$gradeable->canPeerViewFile($relative_path)) {
+                            $grading_checks = false;
+                        }
+                    }
                 }
                 if (self::checkBits($checks, self::CHECK_STUDENT_VIEW) && !$gradeable->getPeerFiles()) {
                     $grading_checks = false;
@@ -519,6 +554,16 @@ class Access {
             // grade another (eg students cannot edit others' files during peer grading)
             if ($grading_checks && self::checkBits($checks, self::ALLOW_ONLY_SELF_GRADEABLE) && !$this->isGradedGradeableByUser($graded_gradeable, $user)) {
                 $grading_checks = false;
+            }
+
+            // Allow access to annotated files if the user owns the file and view_annotated_file is true
+            if (!$grading_checks && self::checkBits($checks, self::ALLOW_ANNOTATED_FILE_OWNER)) {
+                $view_annotated_file = filter_var($args['view_annotated_file'] ?? false, FILTER_VALIDATE_BOOL);
+                $dir = $args['dir'] ?? '';
+                $path = $args['path'] ?? '';
+                if ($view_annotated_file && $dir === 'submissions_processed' && strpos($path, $user->getId()) !== false) {
+                    $grading_checks = true;
+                }
             }
 
             if (!$grading_checks) {
@@ -566,8 +611,11 @@ class Access {
                 return false;
             }
 
-            if (self::checkBits($checks, self::CHECK_COMPONENT_PEER_STUDENT) && $group === User::GROUP_STUDENT) {
-                //Make sure a component allows students to access it via peer grading
+            if (
+                self::checkBits($checks, self::CHECK_COMPONENT_PEER_STUDENT)
+                && ($group === User::GROUP_STUDENT || $peer_only_staff_grader)
+            ) {
+                // Make sure peer graders can only access peer components
                 if (!$component->isPeerComponent()) {
                     return false;
                 }
@@ -615,6 +663,20 @@ class Access {
                     // no one can view courses with status greater than 2
                     return false;
                 }
+            }
+        }
+
+        if (self::checkBits($checks, self::REQUIRE_ARG_POLL)) {
+            $poll = $this->requireArg($args, "poll");
+            if (!$poll instanceof Poll) {
+                throw new InvalidArgumentException("Argument 'poll' must be an instance of Poll");
+            }
+            if (!$poll->isVisible() && $group !== User::GROUP_INSTRUCTOR) {
+                // Polls are not visible to students or graders
+                return false;
+            }
+            if (self::checkBits($checks, self::POLL_CHECK_HISTOGRAM) && !$poll->isHistogramAvailable() && $group !== User::GROUP_INSTRUCTOR) {
+                return false;
             }
         }
 
@@ -863,12 +925,10 @@ class Access {
                         $args["gradeable"] = $this->core->getQueries()->getGradeableConfig($value);
                     }
                     $hidden_files = $args["gradeable"]->getHiddenFiles();
-                    if ($hidden_files !== null) {
-                        foreach (explode(",", $hidden_files) as $file_regex) {
-                            $file_regex = trim($file_regex);
-                            if (fnmatch($file_regex, $subpart_values[count($subpart_values) - 1]) && $this->core->getUser()->getGroup() > 3) {
-                                return false;
-                            }
+                    foreach ($hidden_files as $file_regex) {
+                        $file_regex = trim($file_regex);
+                        if (fnmatch($file_regex, $subpart_values[count($subpart_values) - 1]) && $this->core->getUser()->getGroup() > 3) {
+                            return false;
                         }
                     }
                     break;
@@ -876,7 +936,7 @@ class Access {
                     $submitter = $this->core->getQueries()->getSubmitterById($value);
                     if ($submitter !== null) {
                         $args["submitter"] = $submitter;
-                        if (array_key_exists("graded_gradeable", $subparts)) {
+                        if (array_key_exists("graded_gradeable", $args)) {
                             //If we already have a graded gradeable in the args, make sure this file
                             // actually belongs to it
                             $graded_gradeable = $args["graded_gradeable"];
@@ -898,6 +958,10 @@ class Access {
                         if (!$this->isGradedGradeableBySubmitter($graded_gradeable, $submitter)) {
                             return false;
                         }
+                    }
+                    else {
+                        //Without a known owner, nothing can tie this file to a graded gradeable
+                        return false;
                     }
                     break;
                 case "version":
@@ -940,9 +1004,15 @@ class Access {
 
         //No directory traversal
         $orig_parts = explode(DIRECTORY_SEPARATOR, $path);
+        $last_index = count($orig_parts) - 1;
         $parts = [];
-        foreach ($orig_parts as $part) {
+        foreach ($orig_parts as $index => $part) {
             if ($part === "..") {
+                return false;
+            }
+            //An empty segment that isn't from a leading or trailing slash would shift the
+            // subparts parsed in canUserAccessPath away from the file's real owner
+            if ($part === "" && $index !== 0 && $index !== $last_index) {
                 return false;
             }
             if ($part !== ".") {
@@ -952,10 +1022,10 @@ class Access {
         $path = implode(DIRECTORY_SEPARATOR, $parts);
 
         //Make sure it starts with the dir base
-        if (!str_starts_with($path, $info["base"])) {
+        if ($path !== $info["base"] && !str_starts_with($path, $info["base"] . "/")) {
             //This both prevents people from accessing files outside the base dir
             // and lets us have relative paths. Convenient!
-            if ($path[0] === "/") {
+            if (str_starts_with($path, "/")) {
                 $path = substr($path, 1);
             }
 

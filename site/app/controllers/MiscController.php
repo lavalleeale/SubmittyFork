@@ -79,11 +79,20 @@ class MiscController extends AbstractController {
         $active_version = $graded_gradeable->getAutoGradedGradeable()->getActiveVersion();
         $file_path = $this->decodeAnonPath(urldecode($_POST['file_path']), $gradeable_id);
         $directory = 'invalid';
-        if (strpos($file_path, 'submissions') !== false) {
+        if (strpos($file_path, 'submissions_processed') !== false) {
+            $directory = 'submissions_processed';
+        }
+        elseif (strpos($file_path, 'submissions') !== false) {
             $directory = 'submissions';
         }
         elseif (strpos($file_path, 'checkout') !== false) {
             $directory = 'checkout';
+        }
+        elseif (strpos($file_path, 'results_public') !== false) {
+            $directory = 'results_public';
+        }
+        elseif (strpos($file_path, 'results') !== false) {
+            $directory = 'results';
         }
         $check_path = FileUtils::joinPaths($this->core->getConfig()->getCoursePath(), $directory, $gradeable_id, $id);
 
@@ -94,7 +103,7 @@ class MiscController extends AbstractController {
             $section = $submitter->getRotatingSection();
         }
 
-        if (!str_starts_with($file_path, $check_path)) {
+        if (!str_starts_with($file_path, $check_path . "/")) {
             return MultiResponse::JsonOnlyResponse(
                 JsonResponse::getFailResponse("Invalid file path")
             );
@@ -104,6 +113,21 @@ class MiscController extends AbstractController {
             return MultiResponse::JsonOnlyResponse(
                 JsonResponse::getFailResponse(self::GENERIC_NO_ACCESS_MSG)
             );
+        }
+
+        if ($directory === 'submissions') {
+                $user = $this->core->getUser();
+
+            if ($user->getGroup() === \app\models\User::GROUP_LIMITED_ACCESS_GRADER) {
+                $pdf_pages_assigned = $gradeable->isPdfUpload();
+                $blind_grading_enabled = $gradeable->getLimitedAccessBlind() === 2;
+
+                if ($pdf_pages_assigned || $blind_grading_enabled) {
+                    return new MultiResponse(
+                        JsonResponse::getFailResponse(self::GENERIC_NO_ACCESS_MSG)
+                    );
+                }
+            }
         }
 
         $max_size = $this->convertToBytes(ini_get('memory_limit')) / 5;
@@ -122,7 +146,7 @@ class MiscController extends AbstractController {
     }
 
     #[Route("/courses/{_semester}/{_course}/display_file")]
-    public function displayFile($dir = null, $path = null, $gradeable_id = null, $user_id = null, $ta_grading = null, $course_material_id = null) {
+    public function displayFile($dir = null, $path = null, $gradeable_id = null, $user_id = null, $ta_grading = null, $course_material_id = null, string $view_annotated_file = 'false') {
         $cm = null;
         //Is this per-gradeable?
         if ($course_material_id === null && ($dir !== null && $path !== null)) {
@@ -165,32 +189,60 @@ class MiscController extends AbstractController {
         }
         else {
             // Check access through Access library
-            if (!$this->core->getAccess()->canI("path.read", ["dir" => $dir, "path" => $path])) {
+            if (!$this->core->getAccess()->canI("path.read", ["dir" => $dir, "path" => $path, "view_annotated_file" => $view_annotated_file])) {
                 $this->core->getOutput()->showError(self::GENERIC_NO_ACCESS_MSG);
                 return false;
             }
+        }
 
-            if ($dir == 'course_materials' && !$this->core->getUser()->accessGrading()) {
-                if ($cm === null) {
-                    $access_failure = 'Course material not found';
-                }
-                else {
-                    $access_failure = CourseMaterialsUtils::finalAccessCourseMaterialCheck($this->core, $cm);
-                }
-                if ($access_failure) {
-                    $this->core->getOutput()->showError($access_failure);
-                    return false;
-                }
+        if ($dir == 'course_materials' && !$this->core->getUser()->accessGrading()) {
+            if ($cm === null) {
+                $access_failure = 'Course material not found';
             }
+            else {
+                $access_failure = CourseMaterialsUtils::finalAccessCourseMaterialCheck($this->core, $cm);
+            }
+            if ($access_failure) {
+                $this->core->getOutput()->showError($access_failure);
+                return false;
+            }
+        }
 
-            if ($dir === "course_materials") {
-                CourseMaterialsUtils::insertCourseMaterialAccess($this->core, $path);
-            }
+        if ($dir === "course_materials") {
+            CourseMaterialsUtils::insertCourseMaterialAccess($this->core, $path);
         }
 
         $file_name = basename($path);
         $corrected_name = pathinfo($path, PATHINFO_DIRNAME) . "/" .  $file_name;
+
+        if (
+            $dir === 'submissions'
+            && strtolower($file_name) === 'upload.pdf'
+            && $gradeable_id !== null
+            && $user_id !== null
+        ) {
+            $user = $this->core->getUser();
+
+            if ($user->getGroup() === \app\models\User::GROUP_LIMITED_ACCESS_GRADER) {
+                $gradeable = $this->tryGetGradeable($gradeable_id, false);
+
+                if ($gradeable !== false) {
+                    $pdf_pages_assigned = $gradeable->isPdfUpload();
+                    $blind_grading_enabled = $gradeable->getLimitedAccessBlind() === 2;
+
+                    if ($pdf_pages_assigned || $blind_grading_enabled) {
+                        $this->core->getOutput()->showError(self::GENERIC_NO_ACCESS_MSG);
+                        return false;
+                    }
+                }
+            }
+        }
+
         $mime_type = mime_content_type($corrected_name);
+        // Fix BMP image on Chrome/Edge
+        if (str_contains(strtolower($mime_type), 'bmp')) {
+            $mime_type = 'image/bmp';
+        }
         $file_type = FileUtils::getContentType($file_name);
         if ($mime_type === "application/pdf" || (str_starts_with($mime_type, "image/") && $mime_type !== "image/svg+xml")) {
             $this->core->getOutput()->useHeader(false);
@@ -198,17 +250,20 @@ class MiscController extends AbstractController {
             header("Content-type: " . $mime_type);
             header('Content-Disposition: inline; filename="' . $file_name . '"');
             readfile($corrected_name);
-            $this->core->getOutput()->renderString($path);
         }
         elseif (pathinfo($path, PATHINFO_EXTENSION) === 'ipynb') { // TODO: Do this "properly" by determining a better MIME type via FileUtils::getContentType()
             $this->core->getOutput()->setContentOnly(true);
             CodeMirrorUtils::loadDefaultDependencies($this->core);
             $this->core->getOutput()->addInternalJs('gradeable-notebook.js');
+            $notebook_result = NotebookUtils::jupyterToSubmittyNotebook($path);
             $this->core->getOutput()->renderString(
                 $this->core->getOutput()->renderTwigTemplate(
                     "notebook/Notebook.twig",
                     [
-                        'notebook' => NotebookUtils::jupyterToSubmittyNotebook($path),
+                        'notebook' => $notebook_result['cells'],
+                        'notebook_size_exceeded' => $notebook_result['size_exceeded'],
+                        'notebook_skipped_content' => $notebook_result['skipped_content_count'],
+                        'notebook_skipped_output' => $notebook_result['skipped_output_count'],
                         'student_id' => $user_id,
                         'is_timed' => false,
                         'allowed_minutes' => 0,
@@ -229,7 +284,13 @@ class MiscController extends AbstractController {
                 if ($newlines + $carriage_returns > 2000) {
                     return new WebResponse(MiscView::class, 'tooLarge');
                 }
-                $this->core->getOutput()->renderOutput('Misc', 'displayCode', $file_type, $corrected_name, $contents);
+                if (strtolower(pathinfo($file_name, PATHINFO_EXTENSION)) === 'md') {
+                    $this->core->getOutput()->renderOutput('Misc', 'displayMarkdown', $contents);
+                }
+                else {
+                    // Title the page with the file name alone: the decoded path names the submitter, even in anonymous grading
+                    $this->core->getOutput()->renderOutput('Misc', 'displayCode', $file_type, $file_name, $contents);
+                }
             }
             else {
                 $this->core->getOutput()->renderOutput('Misc', 'displayFile', $contents);
@@ -240,7 +301,9 @@ class MiscController extends AbstractController {
     #[Route("/courses/{_semester}/{_course}/read_file")]
     public function readFile($dir, $path, $csrf_token = null) {
         // security check
-        if (!$this->core->getAccess()->canI("path.read", ["dir" => $dir, "path" => $path])) {
+        // Only files in the course's site directory need to be served raw
+        $path = $dir === 'site' ? $this->core->getAccess()->resolveDirPath($dir, $path) : false;
+        if ($path === false || !$this->core->getAccess()->canI("path.read", ["dir" => $dir, "path" => $path]) || !is_file($path)) {
             $this->core->getOutput()->showError(self::GENERIC_NO_ACCESS_MSG);
             return false;
         }
@@ -256,7 +319,7 @@ class MiscController extends AbstractController {
 
         $mime_type = mime_content_type($path);
         if ($mime_type === 'text/plain') {
-            if (str_ends_with($path, '.js')) {
+            if (str_ends_with($path, '.js') || str_ends_with($path, '.mjs')) {
                 $mime_type = 'application/javascript';
             }
             elseif (str_ends_with($path, '.css')) {
@@ -290,6 +353,10 @@ class MiscController extends AbstractController {
                 $dir = 'course_materials';
                 $path = $cm->getPath();
                 $title = $cm->getTitle();
+            }
+            else {
+                $this->core->getOutput()->showError(self::GENERIC_NO_ACCESS_MSG);
+                return false;
             }
         }
 
@@ -384,7 +451,7 @@ class MiscController extends AbstractController {
             $this->core->redirect($this->core->buildCourseUrl());
         }
 
-        $peer = $gradeable->hasPeerComponent() && $this->core->getUser()->getGroup() === User::GROUP_STUDENT;
+        $peer = $gradeable->hasPeerComponent() && $this->core->getUser()->getGroup() === User::GROUP_STUDENT && $origin !== 'submission';
         $blind_grading = ($peer && $gradeable->getPeerBlind() !== Gradeable::UNBLIND_GRADING) || ($gradeable->getLimitedAccessBlind() === Gradeable::SINGLE_BLIND_GRADING && $this->core->getUser()->getGroup() === User::GROUP_LIMITED_ACCESS_GRADER);
         if ($blind_grading || $is_anon === "true") {
             $submitter_id = $this->core->getQueries()->getSubmitterIdFromAnonId($anon_id, $gradeable_id);
@@ -425,6 +492,7 @@ class MiscController extends AbstractController {
         if ($this->core->getAccess()->canI("path.read.submissions", $access_args)) {
             //These two have the same check
             $folder_names[] = "submissions";
+            $folder_names[] = "submissions_processed";
             $folder_names[] = "checkout";
         }
 
@@ -499,9 +567,7 @@ class MiscController extends AbstractController {
         $zip_stream->finish();
     }
 
-    /**
-     * @AccessControl(role="LIMITED_ACCESS_GRADER")
-     */
+    #[AccessControl(role: "LIMITED_ACCESS_GRADER")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/grading/download_zip")]
     public function downloadAssignedZips($gradeable_id, $type = null) {
         $zip_file_name = $gradeable_id . "_section_students_" . date("m-d-Y") . ".zip";
@@ -698,12 +764,10 @@ class MiscController extends AbstractController {
         unlink($zip_name); //deletes the random zip file
     }
 
-    /**
-     * @AccessControl(role="FULL_ACCESS_GRADER")
-     */
+    #[AccessControl(role: "FULL_ACCESS_GRADER")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/bulk/progress")]
     public function checkBulkProgress($gradeable_id) {
-        $job_path = "/var/local/submitty/daemon_job_queue/";
+        $job_path = FileUtils::joinPaths($this->core->getConfig()->getSubmittyPath(), "daemon_job_queue") . "/";
         $result = [];
         $found = false;
         $job_data = null;

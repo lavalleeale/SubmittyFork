@@ -42,6 +42,14 @@ select {
     min-width: 60px;
 }
 
+.perm-container {
+    margin-top: 10px;
+}
+
+.legend-header {
+    font-weight: 600;
+}
+
 .question-icon {
     display: block;
     float: left;
@@ -131,7 +139,8 @@ select {
 }
 
 .peer-button {
-    background-color: var(--standard-plum-purple);
+    background-color: var(--standard-mediumorchid);
+    /* stylelint-disable-next-line color-named */
     color: white;
 }
 
@@ -176,16 +185,23 @@ a.nav-bar.active-btn {
     font-weight: bold;
 }
 
+.peer-results-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.peer-results-tabs .btn.active-btn {
+    background-color: var(--submitty-logo-blue);
+    color: var(--btn-text-white);
+    font-weight: bold;
+}
+
 /* align the radio, buttons and checkboxes with labels */
 input[type="radio"],
 input[type="checkbox"] {
     margin-top: -1px;
     vertical-align: middle;
-}
-
-.settings {
-    padding: 8px;
-    border-radius: 4px;
 }
 
 /* stylelint-disable-next-line selector-id-pattern */
@@ -229,12 +245,22 @@ table#grader-history td {
     font-weight: bold;
 }
 
+#gradeable-notifications-message {
+    font-style: italic;
+    font-weight: bold;
+}
+
 #timezone-container {
     float: right;
 }
 
 #repository {
     margin-top: 20px;
+}
+
+.select-config-container {
+    margin-top: 7px;
+    margin-bottom: 30px;
 }
 
 /* stylelint-disable-next-line selector-class-pattern */
@@ -279,8 +305,6 @@ div.btn-container {
     height: 34px;
     width: auto;
     padding: 5px;
-    padding-left: 5px;
-    padding-right: 5px;
     border-radius: 5px;
 }
 
@@ -345,12 +369,17 @@ form.dropdown {
 
 .notebook-builder-info {
     margin-top: 30px;
-    margin-bottom: 30px;
+    margin-bottom: 60px;
 }
 
 .notebook-builder-info div {
     margin-top: 10px;
     margin-bottom: 10px;
+}
+
+.notebook-btn {
+    width: 98px;
+    margin-right: 12px;
 }
 
 .select-label-itempool {
@@ -375,6 +404,213 @@ body::-webkit-scrollbar-track {
 #custom_marks_warning {
     color: var(--standard-vibrant-red);
     font-style: italic;
+}
+
+.raw-config-info {
+    margin-top: 30px;
+    margin-bottom: 30px;
+}
+
+.hidden-file-input {
+    display: none;
+}
+
+.raw-config-info-header {
+    margin-top: 10px;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+#gradeable-config-structure {
+    display: none;
+}
+
+.not-available-message {
+    display: none;
+    color: var(--standard-vibrant-red);
+    margin: 0;
+}
+
+.config-editor-about {
+    padding-bottom: 20px;
+    width: 50%;
+}
+
+.main-folder {
+    margin-bottom: 4px;
+}
+
+.main-folder-contents {
+    margin-left: 31px;
+}
+
+.binary-file-type {
+    color: var(--text-black);
+    pointer-events: none;
+}
+
+.individual-folder-content {
+    margin: 10px 0;
+}
+
+.config-about-add {
+    color: var(--standard-vibrant-green);
+}
+
+.config-about-icon {
+    margin: 0 3px;
+}
+
+.config-about-warning {
+    color: var(--standard-vibrant-red);
+}
+
+.config-contents-display {
+    display: none;
+}
+
+.config-editor-action-btns {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding-bottom: 16px;
+}
+
+.select-files-btn {
+    text-decoration: underline;
+    font-weight: bold;
+    font-size: 20px;
+}
+
+.config-folder-view {
+    list-style-type: none;
+    margin-left: 0.5em;
+}
+
+/* stylelint-disable-next-line selector-class-pattern */
+.key_to_click.selected {
+    color: var(--standard-mediumorchid);
+    font-weight: bold;
+}
+
+.select-config-box {
+    display: none;
+}
+
+.file-action-add {
+    font-weight: bold;
+    color: var(--standard-vibrant-green);
+}
+
+.file-action-delete {
+    color: var(--standard-medium-dark-gray);
+}
+
+.file-action-folder:hover,
+.file-action-delete:hover,
+.file-action-add:hover {
+    transform: scale(1.1);
+}
+
+.config-file-icon {
+    margin-right: 6px;
+}
+
+.customize-editor-container {
+    display: flex;
+    flex-grow: 1;
+    justify-content: flex-end;
+}
+
+.customize-editor-button {
+    margin-left: 6px;
+    width: 25px;
+    height: 25px;
+    outline: none;
+    box-shadow: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    background-color: var(--btn-default-white);
+    border-radius: 4px;
+    border-width: 2px;
+    color: var(--text-black);
+    cursor: pointer;
+}
+
+.customize-editor-button-icon {
+    pointer-events: none;
+}
+
+.line-nums-selected {
+    background-color: var(--standard-light-blue);
+}
+
+[data-theme="dark"] .line-nums-selected {
+    background: var(--standard-plum-purple);
+}
+
+/* Since we are working with CodeMirror and using a new instance each time we change files,
+we need the underlying text area to have the same styling to ensure the transition is smooth. */
+
+/* stylelint-disable-next-line selector-class-pattern */
+.CodeMirror,
+/* stylelint-disable-next-line selector-class-pattern */
+.CodeMirror-lines {
+    padding: 0;
+}
+
+/* stylelint-disable-next-line selector-class-pattern */
+pre.CodeMirror-line {
+    /* stylelint-disable-next-line declaration-no-important */
+    padding: 0 8px !important;
+}
+
+/* stylelint-disable-next-line selector-class-pattern */
+.CodeMirror-linenumbers {
+    margin-right: 4px;
+}
+
+/* stylelint-disable-next-line selector-class-pattern */
+#gradeable-config-edit-bar .CodeMirror {
+    /* The below instances of !important are identical to those used in gradeable-notebook.css.
+    It appears to be the only way to override the CodeMirror styling */
+    /* stylelint-disable-next-line declaration-no-important */
+    background-color: var(--standard-input-background) !important;
+    /* stylelint-disable-next-line declaration-no-important */
+    border: 1px solid var(--standard-light-gray) !important;
+    /* stylelint-disable-next-line declaration-no-important */
+    border-radius: 4px !important;
+    /* stylelint-disable-next-line declaration-no-important */
+    color: var(--text-black) !important;
+    /* stylelint-disable-next-line declaration-no-important */
+    vertical-align: middle !important;
+    min-height: 500px;
+    overflow: hidden;
+    margin-top: 0.75em;
+    margin-bottom: 0.75em;
+    resize: vertical;
+    font-size: 14px;
+    line-height: normal;
+    padding: 4px 8px;
+}
+
+.underlying-textarea {
+    height: 500px;
+    margin-bottom: 0.75em;
+    margin-top: 0.75em;
+    font-size: 14px;
+    line-height: normal;
+    padding: 4px 16px;
+    background-color: var(--standard-input-background);
+    border: 1px solid var(--standard-light-gray);
+}
+
+#gradeable-config-edit-bar {
+    display: none;
 }
 
 .warning-banner {
@@ -404,4 +640,14 @@ body::-webkit-scrollbar-track {
     justify-content: flex-start;
     margin-top: 5px;
     gap: 5px 15px;
+}
+.peer-file-pattern-input-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.peer-file-pattern-input {
+    flex: 1;
+    min-width: 400px;
 }

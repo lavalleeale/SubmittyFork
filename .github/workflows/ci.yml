@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   PGPASSWORD: submitty_dbuser
   PHP_USER: submitty_php
@@ -15,8 +18,9 @@ env:
   SUBMITTY_DATA_DIR: /var/local/submitty
   SUBMITTY_INSTALL_DIR: /usr/local/submitty
   SUBMITTY_REPOSITORY: /usr/local/submitty/GIT_CHECKOUT/Submitty
+  VENV_PATH: /usr/local/submitty/venv
   POSTGRES_HOST: localhost
-  PHP_VER: 8.1
+  PHP_VER: 8.2
   NODE_VERSION: 20
   PYTHON_VERSION: "3.10"
 
@@ -27,11 +31,31 @@ concurrency:
 
 
 jobs:
+  verify-migration-freshness:
+    name: Verify Migration Datestamp
+    runs-on: ubuntu-22.04
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Verify migration datestamp freshness
+        run: python .github/scripts/verify_migration_datestamp.py
+        env:
+          MAX_MIGRATION_AGE_DAYS: 7
+
   ansible-lint:
     name: Ansible Lint
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run ansible-lint
         uses: ansible/ansible-lint@main
         with:
@@ -45,12 +69,12 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Cache Node Modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.npm
           key: ${{ runner.os }}-cache-node-modules-${{ hashFiles('**/package-lock.json') }}
@@ -70,12 +94,12 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Cache Node Modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.npm
           key: ${{ runner.os }}-cache-node-modules-${{ hashFiles('**/package-lock.json') }}
@@ -83,7 +107,7 @@ jobs:
                 ${{ runner.os }}-cache-node-modules-
       - run: npm ci
       - name: Run eslint
-        run: npm run eslint
+        run: npm run eslint -- --max-warnings=0
       - name: Run npm build (tsc and esbuild)
         run: npm run build
 
@@ -95,12 +119,12 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Cache Node Modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.npm
           key: ${{ runner.os }}-cache-node-modules-${{ hashFiles('**/package-lock.json') }}
@@ -116,6 +140,47 @@ jobs:
           disable_search: true
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  cypress-component:
+    name: Cypress Component
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Cache Node Modules
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-cache-node-modules-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-cache-node-modules-
+      - run: npm ci
+      - name: Run cypress component tests
+        run: npx cypress run --component --browser chrome
+        env:
+          VITE_COVERAGE: "true"
+      - name: Upload Cypress Component Coverage
+        uses: codecov/codecov-action@v5
+        with:
+          files: site/coverage/lcov.info
+          flags: vue
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: Cypress-Component-Screenshots
+          path: cypress/screenshots
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: Cypress-Component-Videos
+          path: cypress/videos
+
   twig-lint:
     name: Twig Lint
     runs-on: ubuntu-22.04
@@ -123,15 +188,15 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@2.33.0
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@2.40.0
         with:
           php-version: ${{ env.PHP_VER }}
       - name: Cache Composer
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
       - name: Install Composer
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.lock') }}
@@ -150,15 +215,15 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@2.33.0
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@2.40.0
         with:
           php-version: ${{ env.PHP_VER }}
       - name: Cache Composer
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
       - name: Install Composer
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.lock') }}
@@ -186,8 +251,8 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@2.33.0
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@2.40.0
         with:
           php-version: ${{ env.PHP_VER }}
           extensions: imagick
@@ -196,7 +261,7 @@ jobs:
         id: composer-cache
         run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
       - name: Install Composer
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.lock') }}
@@ -219,12 +284,12 @@ jobs:
     name: Python Lint
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Cache Pip
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-${{ github.job }}-pip-${{ github.sha }}
@@ -232,21 +297,21 @@ jobs:
               ${{ runner.os }}-${{ github.job }}-pip-
       - name: Install python libraries
         run: python3 -m pip install -r .setup/pip/dev_requirements.txt
-      - name: Run flake8
-        run: python3 -m flake8
-      - name: Run pylint
-        run: python3 -m pylint --recursive=y .
+      - name: Run ruff check
+        run: ruff check .
+      - name: Run ruff format
+        run: ruff format --check --diff .
 
   python-unit:
     name: Python Unit
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Cache Pip
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-${{ github.job }}-pip-${{ hashFiles('**/system_requirements.txt') }}
@@ -305,8 +370,9 @@ jobs:
       - name: Install bulk upload dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y poppler-utils
-          sudo apt-get install -y libzbar0
+          sudo apt-get install -y \
+            poppler-utils \
+            libzbar0
 
       - name: Run bulk upload unit tests
         working-directory: sbin/submitty_daemon_jobs
@@ -326,7 +392,7 @@ jobs:
     name: YAML Lint
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: install yamllint
         run: sudo apt-get install -y yamllint
       - name: Run yamllint
@@ -337,7 +403,7 @@ jobs:
     name: Shell Lint
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: install ShellCheck
         run: sudo apt-get install -y shellcheck
       - name: Run ShellCheck
@@ -350,13 +416,13 @@ jobs:
 
     steps:
       - name: Checkout main branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           path: MAIN
 
       - name: Checkout PR branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: PR
 
@@ -402,7 +468,7 @@ jobs:
 
     services:
       postgres-main:
-        image: postgres:12
+        image: postgres:14
         env:
           POSTGRES_PASSWORD: submitty_dbuser
           POSTGRES_USER: postgres
@@ -412,7 +478,7 @@ jobs:
           - 5432
 
       postgres-branch:
-        image: postgres:12
+        image: postgres:14
         env:
           POSTGRES_PASSWORD: submitty_dbuser
           POSTGRES_USER: postgres
@@ -429,11 +495,11 @@ jobs:
 
           sudo apt-get update
           sudo apt-get autoremove -y postgresql-14 postgresql-client-common
-          sudo apt-get install -y postgresql-12
+          sudo apt-get install -y postgresql-14 postgresql-client-14
           sudo rm /etc/postgresql/14 -rf
 
       - name: Checkout Current Branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: branch/GIT_CHECKOUT/Submitty
           fetch-depth: 0
@@ -441,10 +507,10 @@ jobs:
       - name: Find Merge Base
         run: |
           echo MBASE=$(git --git-dir ${PR_REPO_PATH}/Submitty/.git merge-base               \
-                       -a origin/main ${{ github.sha }}) >> $GITHUB_ENV
+                       -a origin/main "$GITHUB_SHA") >> $GITHUB_ENV
 
       - name: Checkout main Branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.MBASE || 'main' }}
           path: main/GIT_CHECKOUT/Submitty
@@ -487,35 +553,31 @@ jobs:
           sudo useradd -p $(openssl passwd -1 submitty_dbuser) submitty_dbuser
 
       - name: Configure Submitty
+        env:
+          MAIN_POSTGRES_PORT: ${{ job.services.postgres-main.ports['5432'] }}
+          BRANCH_POSTGRES_PORT: ${{ job.services.postgres-branch.ports['5432'] }}
         run: |
           configure_submitty() {
-            # $1->MAIN_INSTALL_PATH, $2->MAIN_DATA_PATH, $3->MAIN_REPO_PATH, $4->DB_PORT
+            # $1->INSTALL_PATH, $2->DATA_PATH, $3->REPO_PATH, $4->DB_PORT
             mkdir -vp "$2"          &&  chmod -vR 777 "$2"
             mkdir -vp "$1/config"   &&  chmod -vR 777 "$1/config"
             mkdir -vp "$1/site"     &&  chmod -vR 777 "$1/site"
             mkdir -vp "$2/courses"  &&  chmod -vR 777 "$2/courses"
 
-            (
-              echo "localhost"                    # database host
-              echo "$4"                           # database port
-              echo ""                             # global db user
-              echo "submitty_dbuser"              # global db pass
-              echo ""                             # course db user
-              echo "submitty_dbuser"              # course db pass
-              echo ""                             # timezone
-              echo ""                             # default locale
-              echo ""                             # default course materials file upload limit
-              echo "http://localhost"             # submitty url
-              echo ""                             # vcs url
-              echo ""                             # institution name
-              echo ""                             # sysadmin email
-              echo ""                             # where to report
-              echo "1"                            # PamAuth
-              echo ""                             # sysadmin username
-              echo "n"                            # email notification
-            ) | tee /dev/stderr                                                             \
-              | sudo -E python3 "$3/Submitty/.setup/CONFIGURE_SUBMITTY.py"                  \
-                        --install-dir "$1" --data-dir "$2" --debug
+            sudo -E python3 "$3/Submitty/.setup/generate_configs.py" \
+                        --install-dir "$1"
+            tmp=$(mktemp) && jq --arg v "localhost" '.database_host = $v' "$1/config/database.json" > "$tmp" && mv "$tmp" "$1/config/database.json"
+            tmp=$(mktemp) && jq --argjson v $4 '.database_port = $v' "$1/config/database.json" > "$tmp" && mv "$tmp" "$1/config/database.json"
+            tmp=$(mktemp) && jq --arg v "http://localhost" '.submission_url = $v' "$1/config/submitty.json" > "$tmp" && mv "$tmp" "$1/config/submitty.json"
+            tmp=$(mktemp) && jq --arg v "http://localhost/cgi-bin" '.cgi_url = $v' "$1/config/submitty.json" > "$tmp" && mv "$tmp" "$1/config/submitty.json"
+            tmp=$(mktemp) && jq --arg v "$1" '.submitty_install_dir = $v' "$1/config/submitty.json" > "$tmp" && mv "$tmp" "$1/config/submitty.json"
+            tmp=$(mktemp) && jq --arg v "$2" '.submitty_data_dir = $v' "$1/config/submitty.json" > "$tmp" && mv "$tmp" "$1/config/submitty.json"
+            tmp=$(mktemp) && jq --arg v "$3/Submitty" '.submitty_repository = $v' "$1/config/submitty.json" > "$tmp" && mv "$tmp" "$1/config/submitty.json"
+
+            sudo -E python3 "$3/Submitty/.setup/set_config_permissions.py" \
+                        --install-dir "$1"
+            sudo -E python3 "$3/Submitty/.setup/validate_configs.py" \
+                        --install-dir "$1" --data-dir "$2"
 
             # Copy necessary files to the installation path
             cp -vr "$3/Submitty/sbin" "$1"
@@ -524,33 +586,36 @@ jobs:
           }
 
           configure_submitty "${MAIN_INSTALL_PATH}" "${MAIN_DATA_PATH}"                     \
-            "${MAIN_REPO_PATH}"     "${{  job.services.postgres-main.ports['5432']  }}"
+            "${MAIN_REPO_PATH}"     "${MAIN_POSTGRES_PORT}"
           configure_submitty "${PR_INSTALL_PATH}"   "${PR_DATA_PATH}"                       \
-            "${PR_REPO_PATH}"       "${{ job.services.postgres-branch.ports['5432'] }}"
-
+            "${PR_REPO_PATH}"       "${BRANCH_POSTGRES_PORT}"
 
       - name: Create Databases
+        env:
+          MAIN_POSTGRES_PORT: ${{ job.services.postgres-main.ports['5432'] }}
+          BRANCH_POSTGRES_PORT: ${{ job.services.postgres-branch.ports['5432'] }}
         run: |
-          psql -d postgres -h localhost -U postgres        -p ${{  job.services.postgres-main.ports['5432']  }} \
+          psql -d postgres -h localhost -U postgres -p "$MAIN_POSTGRES_PORT" \
             -c "CREATE ROLE submitty_dbuser WITH SUPERUSER CREATEDB CREATEROLE LOGIN PASSWORD 'submitty_dbuser'"\
-            -c "CREATE ROLE submitty_course_dbuser WITH LOGIN PASSWORD 'submitty_dbuser'"
-          psql -d postgres -h localhost -U submitty_dbuser -p ${{  job.services.postgres-main.ports['5432']  }} \
+            -c "CREATE ROLE submitty_course_dbuser WITH LOGIN PASSWORD 'submitty_course_dbuser'"
+          psql -d postgres -h localhost -U submitty_dbuser -p "$MAIN_POSTGRES_PORT" \
             -c "CREATE DATABASE submitty"
 
-          psql -d postgres -h localhost -U postgres        -p ${{ job.services.postgres-branch.ports['5432'] }} \
+          psql -d postgres -h localhost -U postgres        -p "$BRANCH_POSTGRES_PORT" \
             -c "CREATE ROLE submitty_dbuser WITH SUPERUSER CREATEDB CREATEROLE LOGIN PASSWORD 'submitty_dbuser'"\
-            -c "CREATE ROLE submitty_course_dbuser WITH LOGIN PASSWORD 'submitty_dbuser'"
-          psql -d postgres -h localhost -U submitty_dbuser -p ${{ job.services.postgres-branch.ports['5432'] }} \
+            -c "CREATE ROLE submitty_course_dbuser WITH LOGIN PASSWORD 'submitty_course_dbuser'"
+          psql -d postgres -h localhost -U submitty_dbuser -p "$BRANCH_POSTGRES_PORT" \
             -c "CREATE DATABASE submitty"
 
       - name: Create Database Dumper
         run: | # the original dumper requires a `su`, which is not needed when psql as a service
           (
-              echo 'pg_dump -Osx -d "$1" -f "$2" -h localhost -p "$3" -U postgres '
+              echo 'pg_dump -Osx -d "$1" -f "$2" -h localhost -p "$3" -U postgres'
               echo 'sed -i -e "'"/SELECT pg_catalog.set_config('search_path'/d"'"\'
               echo '       -e "/-- Dumped \(from\|by\)/d"                        \'
               echo '       -e "/SET default_table_access_method = /d"            \'
               echo '       -e "s/FOR EACH ROW EXECUTE FUNCTION/FOR EACH ROW EXECUTE PROCEDURE/g" "$2"'
+              echo 'sed -i -e "/^[\\]restrict/d;/^[\\]unrestrict/d;" "$2"'
           ) > dbdump.sh
           chmod +x dbdump.sh
 
@@ -562,6 +627,10 @@ jobs:
 
       - name: Setup Databases and Courses for main
         run: | # migrate main according to dumped master database (assume it is correct)
+          sudo mkdir -p /var/local/submitty
+          sudo rm -rf /var/local/submitty/config
+          sudo ln -sfn ${MAIN_INSTALL_PATH}/config /var/local/submitty/config
+
           python3 ${MAIN_REPO_PATH}/Submitty/migration/run_migrator.py -e master migrate --initial
 
           sudo ln -vs /usr/bin/true /usr/bin/ldapadd
@@ -577,6 +646,9 @@ jobs:
 
       - name: Setup Databases and Courses for Current Branch
         run: |
+          sudo rm -rf /var/local/submitty/config
+          sudo ln -sfn ${PR_INSTALL_PATH}/config /var/local/submitty/config
+
           python3 ${PR_REPO_PATH}/Submitty/migration/run_migrator.py -e master migrate --initial
 
           sudo -E python3 ${PR_REPO_PATH}/Submitty/.setup/bin/setup_sample_courses.py       \
@@ -585,16 +657,19 @@ jobs:
           sudo chmod -vR 777 ${PR_DATA_PATH}/courses
 
       - name: Dump Migrated Databases
+        env:
+          MAIN_POSTGRES_PORT: ${{ job.services.postgres-main.ports['5432'] }}
+          BRANCH_POSTGRES_PORT: ${{ job.services.postgres-branch.ports['5432'] }}
         run: |
           ./dbdump.sh "submitty"                "${GITHUB_WORKSPACE}/dumped/main/master.sql"\
-            "${{  job.services.postgres-main.ports['5432']  }}"
+            "${MAIN_POSTGRES_PORT}"
           ./dbdump.sh "submitty_${M}${Y}_blank" "${GITHUB_WORKSPACE}/dumped/main/course.sql"\
-            "${{  job.services.postgres-main.ports['5432']  }}"
+            "${MAIN_POSTGRES_PORT}"
 
           ./dbdump.sh "submitty"                "${GITHUB_WORKSPACE}/dumped/branch/master.sql"\
-            "${{ job.services.postgres-branch.ports['5432'] }}"
+            "${BRANCH_POSTGRES_PORT}"
           ./dbdump.sh "submitty_${M}${Y}_blank" "${GITHUB_WORKSPACE}/dumped/branch/course.sql"\
-            "${{ job.services.postgres-branch.ports['5432'] }}"
+            "${BRANCH_POSTGRES_PORT}"
 
       - name: Compare Migrated master Databases
         if: always()
@@ -634,7 +709,7 @@ jobs:
 
       - name: Pack Artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dumped_database
           path: ${{ github.WORKSPACE }}/dumped/**/*.sql
@@ -662,11 +737,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - uses: ./.github/actions/e2e-Setup-Composite
-      # TODO: Remove this block after upgrading jsPDF
       - name: Cache Node Modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.npm
           key: ${{ runner.os }}-cache-node-modules-dev-${{ hashFiles('**/package-lock.json') }}
@@ -678,8 +752,11 @@ jobs:
         run: |
           npm ci
 
+      - name: Switch to Pam auth
+        run: sudo sed -ie "s/Database/Pam/g" ${SUBMITTY_INSTALL_DIR}/config/authentication.json
+
       - name: Run accessibility test
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost
           spec: cypress/e2e/Cypress-System/accessibility.spec.js
@@ -698,33 +775,31 @@ jobs:
           sudo systemctl stop submitty_autograding_shipper
 
       - name: Run autograding status test
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost
           spec: cypress/e2e/Cypress-System/autograding_status_1.spec.js
           working-directory: ${{env.SUBMITTY_REPOSITORY}}/site
           browser: chrome
-          env: autograding_shipper_off=True
 
       - name: Restart autograding shipper
         run: |
           sudo systemctl restart submitty_autograding_shipper
 
       - name: Run autograding status test
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost
           spec: cypress/e2e/Cypress-System/autograding_status_2.spec.js
           working-directory: ${{env.SUBMITTY_REPOSITORY}}/site
           browser: chrome
-          env: autograding_shipper_off=True
 
       - name: Restart autograding worker
         run: |
           sudo systemctl restart submitty_autograding_worker
 
       - name: Run cypress e2e login tests with PAM auth
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost,chromeWebSecurity=false
           spec: cypress/e2e/Cypress-System/login.spec.js
@@ -735,18 +810,52 @@ jobs:
         run: sudo sed -ie "s/Pam/Database/g" ${SUBMITTY_INSTALL_DIR}/config/authentication.json
 
       - name: Run cypress e2e login tests with database auth
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost
           spec: cypress/e2e/Cypress-System/login.spec.js
           working-directory: ${{env.SUBMITTY_REPOSITORY}}/site
           browser: chrome
 
+      - name: Enable password complexity requirements
+        run: |
+          sudo sed -i \
+            -e 's/"require_uppercase": false/"require_uppercase": true/g' \
+            -e 's/"require_lowercase": false/"require_lowercase": true/g' \
+            -e 's/"require_numbers": false/"require_numbers": true/g' \
+            -e 's/"require_special_chars": false/"require_special_chars": true/g' \
+            ${SUBMITTY_INSTALL_DIR}/config/submitty.json
+
+      - name: Run self-account-creation tests.
+        uses: cypress-io/github-action@v7
+        with:
+          config: baseUrl=http://localhost
+          spec: cypress/e2e/Cypress-System/self_account_creation.spec.js
+          working-directory: ${{env.SUBMITTY_REPOSITORY}}/site
+          browser: chrome
+
+      - name: Run change-password tests.
+        uses: cypress-io/github-action@v7
+        with:
+          config: baseUrl=http://localhost
+          spec: cypress/e2e/Cypress-System/change_password.spec.js
+          working-directory: ${{env.SUBMITTY_REPOSITORY}}/site
+          browser: chrome
+
+      - name: Disable password complexity requirements
+        run: |
+          sudo sed -i \
+            -e 's/"require_uppercase": true/"require_uppercase": false/g' \
+            -e 's/"require_lowercase": true/"require_lowercase": false/g' \
+            -e 's/"require_numbers": true/"require_numbers": false/g' \
+            -e 's/"require_special_chars": true/"require_special_chars": false/g' \
+            ${SUBMITTY_INSTALL_DIR}/config/submitty.json
+
       - name: Switch to LDAP auth
         run: sudo sed -ie "s/Database/Ldap/g" ${SUBMITTY_INSTALL_DIR}/config/authentication.json
 
       - name: Run cypress e2e login tests with LDAP auth
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost
           spec: cypress/e2e/Cypress-System/login.spec.js
@@ -762,7 +871,7 @@ jobs:
         run: sudo sed -ie "s/Ldap/Saml/g" ${SUBMITTY_INSTALL_DIR}/config/authentication.json
 
       - name: Run cypress e2e login tests with SAML auth
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost,chromeWebSecurity=false
           spec: cypress/e2e/Cypress-System/login.spec.js
@@ -789,13 +898,19 @@ jobs:
           http_ver=$(curl -ksI https://localhost -o/dev/null -w "%{http_version}\n")
           [ "$http_ver" = "2" ] && echo "Pass" || echo "::warning::Failed"
 
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: Submitty-JSON
+          path: /usr/local/submitty/config/submitty.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: Cypress-System-Screenshots
           path: ${{env.SUBMITTY_REPOSITORY}}/site/cypress/screenshots
-      - uses: actions/upload-artifact@v4
+
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: Cypress-System-Videos
@@ -810,7 +925,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        containers: ["Admin", "Feature", "Gradeable", "TAGrading", "UI", "Autograding"]
+        containers: ["Admin", "Feature", "Gradeable", "TAGrading", "UI", "Autograding-Development", "Autograding-Tutorial"]
     services:
       postgres:
         image: postgres
@@ -829,24 +944,52 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      # If the matrix is currently on Autograding, we should use the development course
+      # If the matrix is currently on Development or Tutorial,
+      # we should use the respective courses
       # and use the no_submissions flag
-      - name: Run setup script with inputs (Autograding)
-        if: ${{ matrix.containers == 'Autograding' }}
+      - name: Run setup script
         uses: ./.github/actions/e2e-Setup-Composite
         with:
-          courses: development
-          flags: --no_submissions
+          courses: >-
+            ${{ matrix.containers == 'Autograding-Development' && 'development' ||
+                matrix.containers == 'Autograding-Tutorial' && 'tutorial' ||
+                'sample testing archived'
+            }}
+          flags: >-
+            ${{ (matrix.containers == 'Autograding-Development' || matrix.containers == 'Autograding-Tutorial') && '--no_submissions' ||
+                '--test_only_grading' }}
 
-      - name: Run setup script without inputs (Other containers)
-        if: ${{ matrix.containers != 'Autograding' }}
-        uses: ./.github/actions/e2e-Setup-Composite
+      # Grading several docker network submissions at once appears to overload the runner,
+      # making this job's page loads flaky. The shipper updates the worker's config when it
+      # starts, so the worker must not restart until that has happened.
+      - name: Limit autograding to one worker
+        if: matrix.containers == 'Autograding-Tutorial'
+        env:
+          SHIPPER_CONFIG: ${{ env.SUBMITTY_INSTALL_DIR }}/config/autograding_workers.json
+          WORKER_CONFIG: ${{ env.SUBMITTY_DATA_DIR }}/autograding_TODO/autograding_worker.json
+        run: |
+          # Write with tee so that the file keeps its owner and permissions
+          new_config=$(sudo jq '.primary.num_autograding_workers = 1' "$SHIPPER_CONFIG")
+          echo "$new_config" | sudo tee "$SHIPPER_CONFIG" > /dev/null
 
-      # TODO: Remove this block after upgrading jsPDF
+          sudo systemctl restart submitty_autograding_shipper
+
+          seconds_waited=0
+          until sudo jq --exit-status '.primary.num_autograding_workers == 1' "$WORKER_CONFIG" > /dev/null; do
+            if [ "$seconds_waited" -ge 60 ]; then
+              echo "The shipper did not update the worker's config within 60 seconds"
+              exit 1
+            fi
+            sleep 1
+            seconds_waited=$((seconds_waited + 1))
+          done
+
+          sudo systemctl restart submitty_autograding_worker
+
       - name: Cache Node Modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.npm
           key: ${{ runner.os }}-cache-node-modules-dev-${{ hashFiles('**/package-lock.json') }}
@@ -858,30 +1001,51 @@ jobs:
         run: |
           npm ci
 
+      - name: Get status of daemons
+        run: |
+          sudo systemctl status submitty_daemon_jobs_handler
+        shell: bash
+
       - name: Run cypress e2e tests with pam auth
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost
           working-directory: ${{env.SUBMITTY_REPOSITORY}}/site
           spec: cypress/e2e/Cypress-${{matrix.containers}}/*
           browser: chrome
-          env: run_area=CI
+          expose: run_area=CI
 
       - name: Check for site errors
         working-directory: ${{ env.SUBMITTY_REPOSITORY }}
         run: sudo bash tests/test_site_error_log.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: Cypress-${{matrix.containers}}-Screenshots
           path: ${{env.SUBMITTY_REPOSITORY}}/site/cypress/screenshots
-      - uses: actions/upload-artifact@v4
+
+      - name: Validate image
+        if: failure()
+        run: curl --show-error --fail --include http://localhost:1511
+
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: Cypress-${{matrix.containers}}-Videos
           path: ${{env.SUBMITTY_REPOSITORY}}/site/cypress/videos
 
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: submitty.json
+          path: /usr/local/submitty/config/submitty.json
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: Cypress-${{matrix.containers}}-Downloads
+          path: ${{env.SUBMITTY_REPOSITORY}}/site/cypress/downloads
 
   Integration:
     name: Integration
@@ -907,7 +1071,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - uses: ./.github/actions/e2e-Setup-Composite
       - name: Run integration tests
         run: sudo -E env "PATH=$PATH" python3 /usr/local/submitty/test_suite/integrationTests/run.py
@@ -916,7 +1080,7 @@ jobs:
     name: Ansible Install
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup SSH
         shell: bash
         run: |
@@ -926,11 +1090,25 @@ jobs:
           ssh -T localhost
           sudo systemctl start postgresql
 
+      - name: Delete unused folders
+        run: |
+          rm -rf /opt/hostedtoolcache
+          rm -rf /usr/share/dotnet
+          rm -rf /opt/ghc
+          rm -rf "$AGENT_TOOLSDIRECTORY"
+
+      - name: Update database values
+        run: |
+            tmp=$(mktemp) && jq --arg v "localhost" '.database_host = $v' "${GITHUB_WORKSPACE}/.setup/data/configs/database.json" > "$tmp" && mv "$tmp" "${GITHUB_WORKSPACE}/.setup/data/configs/database.json"
+            tmp=$(mktemp) && jq --arg v "DatabaseAuthentication" '.authentication_method = $v' "${GITHUB_WORKSPACE}/.setup/data/configs/authentication.json" > "$tmp" && mv "$tmp" "${GITHUB_WORKSPACE}/.setup/data/configs/authentication.json"
+            tmp=$(mktemp) && jq --arg v "http://localhost" '.submission_url = $v' "${GITHUB_WORKSPACE}/.setup/data/configs/submitty.json" > "$tmp" && mv "$tmp" "${GITHUB_WORKSPACE}/.setup/data/configs/submitty.json"
+            tmp=$(mktemp) && jq --arg v "http://localhost/cgi-bin" '.cgi_url = $v' "${GITHUB_WORKSPACE}/.setup/data/configs/submitty.json" > "$tmp" && mv "$tmp" "${GITHUB_WORKSPACE}/.setup/data/configs/submitty.json"
+
       - name: Run ansible script
         shell: bash
         run: |
           cd .setup/ansible
-          ansible-playbook --private-key /home/runner/.ssh/id_rsa -e 'ansible_user=runner submitty_install_submitty_version=${{ github.sha }} submitty_install_github_url=https://github.com/${{ github.repository }}.git' -i inventory/submitty playbooks/submitty_install.yml
+          ansible-playbook --private-key /home/runner/.ssh/id_rsa -e "ansible_user=runner submitty_install_config_location=${GITHUB_WORKSPACE}/.setup/data/configs/ submitty_install_submitty_version=${GITHUB_SHA} submitty_install_github_url=https://github.com/${GITHUB_REPOSITORY}.git" -i inventory/submitty playbooks/submitty_install.yml
           ansible-playbook --private-key /home/runner/.ssh/id_rsa -e 'ansible_user=runner' -i inventory/submitty playbooks/submitty_course_creation.yml
 
       - name: Set perms
@@ -939,11 +1117,11 @@ jobs:
           sudo chmod -R a+rwx  ${SUBMITTY_INSTALL_DIR}
           sudo chmod -R a+rwx /tmp/
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Cache Node Modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.npm
           key: ${{ runner.os }}-cache-node-modules-${{ hashFiles('**/package-lock.json') }}
@@ -960,26 +1138,26 @@ jobs:
           curl --show-error --fail --include http://localhost/authentication/login
 
       - name: Run Ansible cypress test
-        uses: cypress-io/github-action@v6
+        uses: cypress-io/github-action@v7
         with:
           config: baseUrl=http://localhost
           spec: cypress/e2e/Cypress-Ansible/ansible-course.spec.js
           working-directory: ${{env.SUBMITTY_REPOSITORY}}/site
           browser: chrome
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: install-log
           path: /usr/local/submitty/install.log
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: Cypress-Ansible-Screenshots
           path: ${{env.SUBMITTY_REPOSITORY}}/site/cypress/screenshots
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: Cypress-Ansible-Videos

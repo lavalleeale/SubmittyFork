@@ -15,7 +15,7 @@
     {% set all_categories_future = true %}
 
     {% for category in categories %}
-        {% if category.visible_date is null or category.diff > 0 %}
+        {% if category.visibleDate is null or category.diff >= 0 %}
             {% set all_categories_future = false %}
         {% endif %}
     {% endfor %}
@@ -29,32 +29,19 @@
 
 
 
-    <div id="manage-categories-view" style="margin: 0 auto; max-width: 750px; padding-bottom: 20px">
+    <div id="manage-categories-view" data-testid="manage-categories-view" style="margin: 0 auto; max-width: 750px; padding-bottom: 20px">
         <h3 style="margin-bottom:10px;"> Manage Categories </h3>
         <div>
 
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <span  style="float: right;">
-                <input id="new_category_text" aria-label="New Category" placeholder="New Category" style="resize:none;" type="text" name="new_category" maxlength="50" onkeyup="checkInputMaxLength($(this))" />
+        {% include 'Vue.twig' with {
+            type: 'component',
+            name: 'forum/AddCategoryForm',
+            events: {
+                'add-category': '(event) => { addNewCategory(event.name, event.visibleDate); }'
+            }
+        } %}
 
-                
-                <input class="date_picker flatpickr-input active" placeholder=" mm / dd / yyyy " name="visible_date" id="category_visible_date" type="text">
-                <script>
-
-                    flatpickr('.date_picker', {
-                        allowInput: true,
-                        dateFormat: "Y-m-d",
-                        onReady: (a, b, fp) => {
-                            fp.calendarContainer.firstChild.childNodes[1].firstChild.firstChild.setAttribute('aria-label', 'Month');
-                        }
-                    });
-            
-                </script>
-
-                <button type="button" title="Add new category" onclick="addNewCategory('{{ csrf_token }}');" style="margin-left:10px;" class="btn btn-primary btn-sm" tabindex="0">
-                    <i class="fas fa-plus-circle fa-1x"></i> Add category
-                </button>
-            </span>
         <pre>(Drag to re-order)</pre><br>
         {% if categories|length == 0 %}
             <span class='category-list-no-element' style="margin-left: 1em;" >
@@ -65,16 +52,16 @@
         <ul id="ui-category-list" style="padding-left: 0em;">
             {# TODO: scrollbar #}
             {% for category in categories %}
-                <li id="categorylistitem-{{ category.category_id }}" 
+                <li id="categorylistitem-{{ category.id }}"
                     class="category-sortable category-item-box" 
-                    data-category_desc="{{ category.category_desc }}"
-                    data-visible_date="{{ category.visible_date }}"
-                    data-category_id="{{ category.category_id }}"
+                    data-category_desc="{{ category.description }}"
+                    data-visible_date="{{ category.visibleDate }}"
+                    data-category_id="{{ category.id }}"
                     data-diff="{{ category.diff }}"
                 >
                     <i class="fas fa-bars handle" aria-label="Drag to reorder" title="Drag to reorder"></i>
                     <span class="categorylistitem-desc">
-                            <span class="categorylistitem-desc-text" style="word-wrap: break-word;">{{ category.category_desc }}</span>
+                            <span class="categorylistitem-desc-text" style="overflow-wrap: break-word;">{{ category.description }}</span>
                             <a class="post_button" title="Edit Category Description" aria-label="Edit Category Description"><i class="fas fa-edit category-button edit-category-desc-button"></i></a>
                         </span>
                     <span class="categorylistitem-editdesc" style="display: none;">
@@ -84,14 +71,14 @@
                     </span>
                     <div style="float: right;width: auto;">
                         <span class="categorylistitemdate-desc">
-                            <span class="categorylistitem-desc-text" style="word-wrap: break-word;"> {{ category.visible_date }}</span>
-                            <i class="fas fa-edit category-button edit-category-date-button"></i>
+                            <span class="categorylistitem-desc-text" style="overflow-wrap: break-word;"> {{ category.visibleDate }}</span>
+                            <i class="fas fa-edit category-button edit-category-date-button" data-testid="edit-category-date-button"></i>
                         </span>
 
 
                         <span class="categorylistitemdate-editdesc" style="display: none;">
-                                <input type="text" aria-label="New Date for Category" placeholder=" {{ category.visible_date }} " class="edit-category-date-input" style="padding: 0;" maxlength="11" onkeyup="checkInputMaxLength($(this))">
-                                <a class="post_button" title="Save Changes" aria-label="Save Changes"><i class="fas fa-check category-button save-date-button"></i></a>
+                                <input type="text" aria-label="New Date for Category" placeholder="YYYY-MM-DD" class="edit-category-date-input date_picker flatpickr-input" data-testid="edit-category-date-input" style="padding: 0;" maxlength="11" onkeyup="checkInputMaxLength($(this))">
+                                <a class="post_button" title="Save Changes" aria-label="Save Changes" data-testid="save-category-date-button"><i class="fas fa-check category-button save-date-button"></i></a>
                                 <a class="post_button" title="Cancel Changes" aria-label="Cancel Changes"><i class="fas fa-times category-button cancel-date-button"></i></a>
                         </span>
 
@@ -147,9 +134,25 @@
         $(".edit-category-date-button").click(function() {
             const item = getItem(this);
             const category_visible_date = item.data('visible_date');
-            item.find(".categorylistitemdate-editdesc input").val(category_visible_date);
+            const date_input = item.find(".categorylistitemdate-editdesc input");
+            date_input.val(category_visible_date);
             item.find(".categorylistitemdate-desc").hide();
             item.find(".categorylistitemdate-editdesc").show();
+
+            const date_input_element = date_input.get(0);
+            if (date_input_element && !date_input_element._flatpickr) {
+                flatpickr(date_input_element, {
+                    allowInput: true,
+                    dateFormat: "Y-m-d",
+                    onReady: (a, b, fp) => {
+                        fp.calendarContainer.firstChild.childNodes[1].firstChild.firstChild.setAttribute('aria-label', 'Month');
+                    }
+                });
+            }
+
+            if (date_input_element && date_input_element._flatpickr) {
+                date_input_element._flatpickr.open();
+            }
 
         });
         $(".cancel-desc-button").click(function() {

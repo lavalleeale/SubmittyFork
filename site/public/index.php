@@ -9,7 +9,6 @@ use app\libraries\Utils;
 use app\libraries\routers\WebRouter;
 use app\libraries\response\MultiResponse;
 use app\libraries\response\ResponseInterface;
-use Doctrine\Common\Annotations\AnnotationRegistry;
 use Symfony\Component\HttpFoundation\Request;
 
 /*
@@ -29,7 +28,6 @@ error_reporting(E_ALL);
 ini_set('display_errors', '1');
 
 $loader = require_once(__DIR__ . '/../vendor/autoload.php');
-AnnotationRegistry::registerLoader([$loader, 'loadClass']);
 
 $request = Request::createFromGlobals();
 
@@ -112,8 +110,11 @@ header('X-Content-Type-Options: nosniff');
 // Prevents pages from being embedded in an iframe
 header('Content-Security-Policy: frame-ancestors \'self\'');
 
-// Prevent intermediaries from caching the resource
-header('Cache-Control: private');
+// Prevent browser from caching site files
+// Ensures user sees most up-to-date information
+header("Cache-Control: no-cache, no-store, must-revalidate"); // HTTP 1.1.
+header("Pragma: no-cache"); // HTTP 1.0.
+header("Expires: 0"); // Proxies
 
 // Set the cross-origin embedder policy to prevent the browser from loading the page if it is not CORS safe
 header('Cross-Origin-Embedder-Policy: credentialless');

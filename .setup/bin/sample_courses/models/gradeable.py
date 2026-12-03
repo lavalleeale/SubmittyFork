@@ -11,6 +11,8 @@ import hashlib
 import os
 import os.path
 import random
+
+from sqlalchemy import insert
 from submitty_utils import dateutils
 
 # if you need to modify any global variables, change this to import file as name
@@ -80,24 +82,16 @@ class Gradeable(object):
                 self.id = gradeable["gradeable_config"]
 
             if "eg_max_random_submissions" in gradeable:
-                self.max_random_submissions = int(
-                    gradeable["eg_max_random_submissions"]
-                )
+                self.max_random_submissions = int(gradeable["eg_max_random_submissions"])
 
             if "eg_max_individual_submissions" in gradeable:
-                self.max_individual_submissions = int(
-                    gradeable["eg_max_individual_submissions"]
-                )
+                self.max_individual_submissions = int(gradeable["eg_max_individual_submissions"])
 
             if "config_path" in gradeable:
                 self.config_path = gradeable["config_path"]
             else:
-                examples_path = os.path.join(
-                    MORE_EXAMPLES_DIR, self.gradeable_config, "config"
-                )
-                tutorial_path = os.path.join(
-                    TUTORIAL_DIR, self.gradeable_config, "config"
-                )
+                examples_path = os.path.join(MORE_EXAMPLES_DIR, self.gradeable_config, "config")
+                tutorial_path = os.path.join(TUTORIAL_DIR, self.gradeable_config, "config")
                 if os.path.isdir(examples_path):
                     self.config_path = examples_path
                 elif os.path.isdir(tutorial_path):
@@ -105,12 +99,8 @@ class Gradeable(object):
                 else:
                     self.config_path = None
 
-            examples_path = os.path.join(
-                MORE_EXAMPLES_DIR, self.gradeable_config, "submissions"
-            )
-            tutorial_path = os.path.join(
-                TUTORIAL_DIR, self.gradeable_config, "submissions"
-            )
+            examples_path = os.path.join(MORE_EXAMPLES_DIR, self.gradeable_config, "submissions")
+            tutorial_path = os.path.join(TUTORIAL_DIR, self.gradeable_config, "submissions")
             if "eg_lichen_sample_path" in gradeable:
                 # pdb.set_trace()
                 self.lichen_sample_path = gradeable["eg_lichen_sample_path"]
@@ -123,9 +113,7 @@ class Gradeable(object):
                     random.shuffle(self.plagiarism_submissions)
 
                 if "eg_plagiarism_versions_per_user" in gradeable:
-                    self.plagiarism_versions_per_user = gradeable[
-                        "plagiarism_versions_per_user"
-                    ]
+                    self.plagiarism_versions_per_user = gradeable["plagiarism_versions_per_user"]
 
             if "sample_path" in gradeable:
                 self.sample_path = gradeable["sample_path"]
@@ -181,19 +169,29 @@ class Gradeable(object):
         )
         if self.type == 0:
             self.submission_open_date = dateutils.parse_datetime(
-                gradeable["eg_submission_open_date"] if "eg_submission_open_date" in gradeable else time_start
+                gradeable["eg_submission_open_date"]
+                if "eg_submission_open_date" in gradeable
+                else time_start
             )
             self.submission_due_date = dateutils.parse_datetime(
-                gradeable["eg_submission_due_date"] if "eg_submission_due_date" in gradeable else time_end
+                gradeable["eg_submission_due_date"]
+                if "eg_submission_due_date" in gradeable
+                else time_end
             )
             self.team_lock_date = dateutils.parse_datetime(
-                gradeable["eg_team_lock_date"] if "eg_team_lock_date" in gradeable else self.submission_due_date
+                gradeable["eg_team_lock_date"]
+                if "eg_team_lock_date" in gradeable
+                else self.submission_due_date
             )
             self.grade_inquiry_start_date = dateutils.parse_datetime(
-                gradeable["eg_grade_inquiry_start_date"] if "eg_grade_inquiry_start_date" in gradeable else time_end
+                gradeable["eg_grade_inquiry_start_date"]
+                if "eg_grade_inquiry_start_date" in gradeable
+                else time_end
             )
             self.grade_inquiry_due_date = dateutils.parse_datetime(
-                gradeable["eg_grade_inquiry_due_date"] if "eg_grade_inquiry_due_date" in gradeable else time_end
+                gradeable["eg_grade_inquiry_due_date"]
+                if "eg_grade_inquiry_due_date" in gradeable
+                else time_end
             )
             self.student_view = True
             self.student_view_after_grades = False
@@ -261,18 +259,14 @@ class Gradeable(object):
             assert self.has_due_date is False or (
                 self.submission_open_date <= self.submission_due_date
             )
-            assert self.has_due_date is False or (
-                self.submission_due_date <= self.grade_start_date
-            )
+            assert self.has_due_date is False or (self.submission_due_date <= self.grade_start_date)
             assert self.has_release_date is False or (
                 self.grade_released_date <= self.grade_inquiry_start_date
             )
             assert self.grade_inquiry_start_date <= self.grade_inquiry_due_date
             if self.gradeable_config is not None:
                 if self.sample_path is not None:
-                    if os.path.isfile(
-                        os.path.join(self.sample_path, "submissions.yml")
-                    ):
+                    if os.path.isfile(os.path.join(self.sample_path, "submissions.yml")):
                         self.submissions = load_data_yaml(
                             os.path.join(self.sample_path, "submissions.yml")
                         )
@@ -299,10 +293,7 @@ class Gradeable(object):
                     self.annotations.sort()
         assert self.ta_view_date <= self.grade_start_date
         assert self.grade_start_date <= self.grade_due_date
-        assert (
-            self.has_release_date is False
-            or self.grade_due_date <= self.grade_released_date
-        )
+        assert self.has_release_date is False or self.grade_due_date <= self.grade_released_date
 
         self.components = []
         for i in range(len(gradeable["components"])):
@@ -332,75 +323,79 @@ class Gradeable(object):
         mark_table,
     ) -> None:
         conn.execute(
-            gradeable_table.insert(),
-            g_id=self.id,
-            g_title=self.title,
-            g_instructions_url=self.instructions_url,
-            g_overall_ta_instructions=self.overall_ta_instructions,
-            g_gradeable_type=self.type,
-            g_grader_assignment_method=self.grader_assignment_method,
-            g_ta_view_start_date=self.ta_view_date,
-            g_grade_start_date=self.grade_start_date,
-            g_grade_due_date=self.grade_due_date,
-            g_grade_released_date=self.grade_released_date,
-            g_syllabus_bucket=self.syllabus_bucket,
-            g_allow_custom_marks=self.allow_custom_marks,
-            g_min_grading_group=self.min_grading_group,
-            g_closed_date=None,
+            insert(gradeable_table).values(
+                g_id=self.id,
+                g_title=self.title,
+                g_instructions_url=self.instructions_url,
+                g_overall_ta_instructions=self.overall_ta_instructions,
+                g_gradeable_type=self.type,
+                g_grader_assignment_method=self.grader_assignment_method,
+                g_ta_view_start_date=self.ta_view_date,
+                g_grade_start_date=self.grade_start_date,
+                g_grade_due_date=self.grade_due_date,
+                g_grade_released_date=self.grade_released_date,
+                g_syllabus_bucket=self.syllabus_bucket,
+                g_allow_custom_marks=self.allow_custom_marks,
+                g_min_grading_group=self.min_grading_group,
+            )
         )
+        conn.commit()
 
         for rotate in self.grading_rotating:
             conn.execute(
-                reg_table.insert(),
-                g_id=self.id,
-                user_id=rotate["user_id"],
-                sections_rotating=rotate["section_rotating_id"],
+                insert(reg_table).values(
+                    g_id=self.id,
+                    user_id=rotate["user_id"],
+                    sections_rotating=rotate["section_rotating_id"],
+                )
             )
+        conn.commit()
 
         if self.peer_grading is True:
-            with open(
-                os.path.join(SETUP_DATA_PATH, "random", "graders.txt")
-            ) as graders, open(
-                os.path.join(SETUP_DATA_PATH, "random", "students.txt")
-            ) as students:
+            with (
+                open(os.path.join(SETUP_DATA_PATH, "random", "graders.txt")) as graders,
+                open(os.path.join(SETUP_DATA_PATH, "random", "students.txt")) as students,
+            ):
                 graders = graders.read().strip().split()
                 students = students.read().strip().split()
                 length = len(graders)
                 for i in range(length):
                     conn.execute(
-                        peer_assign.insert(),
-                        g_id=self.id,
-                        grader_id=graders[i],
-                        user_id=students[i],
+                        insert(peer_assign).values(
+                            g_id=self.id,
+                            grader_id=graders[i],
+                            user_id=students[i],
+                        )
                     )
-
+                conn.commit()
         if self.type == 0:
             conn.execute(
-                electronic_table.insert(),
-                g_id=self.id,
-                eg_submission_open_date=self.submission_open_date,
-                eg_submission_due_date=self.submission_due_date,
-                eg_is_repository=self.is_repository,
-                eg_using_subdirectory=self.using_subdirectory,
-                eg_vcs_subdirectory=self.subdirectory,
-                eg_vcs_partial_path=self.vcs_partial_path,
-                eg_team_assignment=self.team_assignment,
-                eg_max_team_size=self.max_team_size,
-                eg_team_lock_date=self.team_lock_date,
-                eg_use_ta_grading=self.use_ta_grading,
-                eg_student_view=self.student_view,
-                eg_student_view_after_grades=self.student_view_after_grades,
-                eg_student_download=self.student_download,
-                eg_student_submit=self.student_submit,
-                eg_config_path=self.config_path,
-                eg_late_days=self.late_days,
-                eg_precision=self.precision,
-                eg_peer_grading=self.peer_grading,
-                eg_grade_inquiry_start_date=self.grade_inquiry_start_date,
-                eg_grade_inquiry_due_date=self.grade_inquiry_due_date,
-                eg_depends_on=self.depends_on,
-                eg_depends_on_points=self.depends_on_points
+                insert(electronic_table).values(
+                    g_id=self.id,
+                    eg_submission_open_date=self.submission_open_date,
+                    eg_submission_due_date=self.submission_due_date,
+                    eg_is_repository=self.is_repository,
+                    eg_using_subdirectory=self.using_subdirectory,
+                    eg_vcs_subdirectory=self.subdirectory,
+                    eg_vcs_partial_path=self.vcs_partial_path,
+                    eg_team_assignment=self.team_assignment,
+                    eg_max_team_size=self.max_team_size,
+                    eg_team_lock_date=self.team_lock_date,
+                    eg_use_ta_grading=self.use_ta_grading,
+                    eg_student_view=self.student_view,
+                    eg_student_view_after_grades=self.student_view_after_grades,
+                    eg_student_download=self.student_download,
+                    eg_student_submit=self.student_submit,
+                    eg_config_path=self.config_path,
+                    eg_late_days=self.late_days,
+                    eg_precision=self.precision,
+                    eg_grade_inquiry_start_date=self.grade_inquiry_start_date,
+                    eg_grade_inquiry_due_date=self.grade_inquiry_due_date,
+                    eg_depends_on=self.depends_on,
+                    eg_depends_on_points=self.depends_on_points,
+                )
             )
+            conn.commit()
 
         for component in self.components:
             component.create(self.id, conn, component_table, mark_table)
@@ -411,9 +406,7 @@ class Gradeable(object):
         if self.type == 0:
             form_json["config_path"] = self.config_path
         if self.is_repository:
-            form_json["date_due"] = dateutils.write_submitty_date(
-                self.submission_due_date
-            )
+            form_json["date_due"] = dateutils.write_submitty_date(self.submission_due_date)
             form_json["upload_type"] = "repository"
             form_json["vcs_partial_path"] = self.vcs_partial_path
             form_json["using_subdirectory"] = self.using_subdirectory
@@ -424,12 +417,8 @@ class Gradeable(object):
         form_json["instructions_url"] = self.instructions_url
         form_json["ta_view_date"] = dateutils.write_submitty_date(self.ta_view_date)
         if self.type == 0:
-            form_json["date_submit"] = dateutils.write_submitty_date(
-                self.submission_open_date
-            )
-            form_json["date_due"] = dateutils.write_submitty_date(
-                self.submission_due_date
-            )
+            form_json["date_submit"] = dateutils.write_submitty_date(self.submission_open_date)
+            form_json["date_due"] = dateutils.write_submitty_date(self.submission_due_date)
             form_json["grade_inquiry_start_date"] = dateutils.write_submitty_date(
                 self.grade_inquiry_start_date
             )
@@ -438,9 +427,7 @@ class Gradeable(object):
             )
         form_json["date_grade"] = dateutils.write_submitty_date(self.grade_start_date)
         form_json["date_grade_due"] = dateutils.write_submitty_date(self.grade_due_date)
-        form_json["date_released"] = dateutils.write_submitty_date(
-            self.grade_released_date
-        )
+        form_json["date_released"] = dateutils.write_submitty_date(self.grade_released_date)
 
         if self.type == 0:
             form_json["section_type"] = self.get_submission_type()

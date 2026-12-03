@@ -16,6 +16,8 @@ use app\libraries\response\MultiResponse;
 use app\libraries\routers\AccessControl;
 use app\libraries\Utils;
 use app\models\gradeable\Gradeable;
+use app\models\gradeable\GradeableList;
+use app\models\gradeable\Redaction;
 use app\models\gradeable\GradedGradeable;
 use app\models\gradeable\LateDayInfo;
 use app\models\User;
@@ -50,7 +52,10 @@ class SubmissionController extends AbstractController {
         }
 
         try {
-            $gradeable = $this->core->getQueries()->getGradeableConfig($gradeable_id);
+            $gradeable = $this->core->getQueries()->getGradeableConfig(
+                $gradeable_id,
+                $this->core->getUser()->getId()
+            );
             $now = $this->core->getDateTimeNow();
 
             if (
@@ -107,16 +112,23 @@ class SubmissionController extends AbstractController {
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/{gradeable_version}", requirements: ["gradeable_version" => "\d+"])]
     public function showHomeworkPage($gradeable_id, $gradeable_version = null) {
+        $user_id = $this->core->getUser()->getId();
         $gradeable = $this->tryGetElectronicGradeable($gradeable_id);
         if ($gradeable === null) {
             $this->core->getOutput()->renderOutput('Error', 'noGradeable', $gradeable_id);
             return ['error' => true, 'message' => 'No gradeable with that id.'];
         }
 
-        $graded_gradeable = $this->core->getQueries()->getGradedGradeable($gradeable, $this->core->getUser()->getId());
+        $graded_gradeable = $this->core->getQueries()->getGradedGradeable($gradeable, $user_id);
+
         $verify_permissions = $this->verifyHomeworkPagePermissions($gradeable_id, $gradeable, $graded_gradeable);
         if ($verify_permissions['error']) {
             return $verify_permissions;
+        }
+
+        // Mark unseen gradeable notifications as seen, if applicable
+        if ($gradeable->hasUnseenGradeableNotification()) {
+            $this->core->getQueries()->markNotificationAsSeenByGradeableId($user_id, $gradeable->getId());
         }
 
         if ($gradeable->isLocked($this->core->getUser()->getId()) && $this->core->getUser()->accessGrading() === false) {
@@ -186,7 +198,15 @@ class SubmissionController extends AbstractController {
             if ($graded_gradeable != null) {
                 $show_hidden = (!$gradeable->isTaGrading() || $version == $graded_gradeable->getOrCreateTaGradedGradeable()->getGradedVersion(false)) && $gradeable->isTaGradeReleased();
                 // can this user access grade inquiries for this graded_gradeable
-                $can_inquiry = $this->core->getAccess()->canI("grading.electronic.grade_inquiry", ['graded_gradeable' => $graded_gradeable]);
+                $can_inquiry = $graded_gradeable->getSubmitter()->hasUser($this->core->getUser())
+                    || $this->core->getAccess()->canI("grading.electronic.grade_inquiry", ['graded_gradeable' => $graded_gradeable]);
+                if ($can_inquiry) {
+                    $this->core->authorizeWebSocketToken([
+                        'page' => 'grade_inquiry',
+                        'gradeable_id' => $gradeable->getId(),
+                        'submitter_id' => $graded_gradeable->getSubmitter()->getId(),
+                    ]);
+                }
             }
 
             // If we get here, then we can safely construct the old model w/o checks
@@ -265,11 +285,15 @@ class SubmissionController extends AbstractController {
         //filter out empty, null strings
         $tmp_ids = $_POST['user_id'];
         if (is_array($tmp_ids)) {
-            $user_ids = array_filter($_POST['user_id']);
+            $user_ids = array_filter($_POST['user_id'], function ($value) {
+                return $value !== null && $value !== '';
+            });
         }
         else {
             $user_ids = [$tmp_ids];
-            $user_ids = array_filter($user_ids);
+            $user_ids = array_filter($user_ids, function ($value) {
+                return $value !== '';
+            });
         }
 
         //If no user id's were submitted, give a graceful error.
@@ -309,7 +333,9 @@ class SubmissionController extends AbstractController {
                     $teams[] = $tmp->getId();
                 }
             }
-            $teams = array_unique(array_filter($teams));
+            $teams = array_unique(array_filter($teams, function ($team) {
+                return $team !== '';
+            }));
             $inconsistent_teams = count($teams) > 1;
         }
 
@@ -338,12 +364,302 @@ class SubmissionController extends AbstractController {
     }
 
     /**
+    * Function to submit the same "blank" pdf for all active students on a specific gradeable.
+    *
+    * The file that is submitted can be found here:
+    * /usr/local/submitty/more_autograding_examples/pdf_exam/submissions/bulk_upload_placeholder.pdf
+    *
+    * JSON error checking works similarly to ajaxUpload... or similar type functions.
+    *
+    * @param string $gradeable_id
+    * @return JsonResponse
+    */
+    #[AccessControl(role: "INSTRUCTOR")]
+    #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/generate_blank_submissions", methods: ["POST"])]
+    public function generateBlankSubmissions($gradeable_id) {
+
+        $gradeable = $this->tryGetElectronicGradeable($gradeable_id);
+        if ($gradeable === null) {
+            return $this->uploadResult("Invalid gradeable id '{$gradeable_id}'", false);
+        }
+
+        $pdf_path = FileUtils::joinPaths(
+            "/usr",
+            "local",
+            "submitty",
+            "more_autograding_examples",
+            "pdf_exam",
+            "submissions",
+            "bulk_upload_placeholder.pdf"
+        );
+
+        if (!is_file($pdf_path)) {
+            return $this->uploadResult("Placeholder PDF not found at '{$pdf_path}'", false);
+        }
+
+        $current_time = $this->core->getDateTimeNow()->format("Y-m-d H:i:sO");
+        $current_time_str = $current_time . " " . $this->core->getConfig()->getTimezone()->getName();
+        $admin_user_id = $this->core->getUser()->getId();
+
+        $students = $this->core->getQueries()->getAllUsers();
+        $success_count = 0;
+
+        foreach ($students as $student) {
+            if ($student->getRegistrationSection() === null) {
+                continue;
+            }
+
+            $user_id = $student->getId();
+
+            $graded_gradeable = $this->core->getQueries()->getGradedGradeable($gradeable, $user_id, null);
+            $highest_version = 0;
+            if ($graded_gradeable !== null && $graded_gradeable->getAutoGradedGradeable() !== null) {
+                $highest_version = $graded_gradeable->getAutoGradedGradeable()->getHighestVersion();
+            }
+            $new_version = $highest_version + 1;
+
+            //user directory
+            $user_path = FileUtils::joinPaths(
+                $this->core->getConfig()->getCoursePath(),
+                "submissions",
+                $gradeable->getId(),
+                $user_id
+            );
+
+            //path for submission version
+            $version_path = FileUtils::joinPaths(
+                $user_path,
+                $new_version
+            );
+
+            FileUtils::createDir($version_path, true);
+
+            //path for submission directory
+            $version_path_submission = FileUtils::joinPaths(
+                $version_path,
+                "bulk_upload_placeholder.pdf"
+            );
+
+            //copy pdf to student version directory
+            @copy($pdf_path, $version_path_submission);
+
+            //write settings file
+            $settings_file = FileUtils::joinPaths(
+                $user_path,
+                "user_assignment_settings.json"
+            );
+            $json = [];
+
+            if (file_exists($settings_file)) {
+                $json = FileUtils::readJsonFile($settings_file);
+            }
+            $json["active_version"] = $new_version;
+            $json["history"][] = [
+                "version" => $new_version,
+                "time" => $current_time_str,
+                "who" => $admin_user_id,
+                "type" => "upload"
+            ];
+
+            @file_put_contents($settings_file, FileUtils::encodeJson($json));
+
+            //write timestamp file
+            @file_put_contents(FileUtils::joinPaths($version_path, ".submit.timestamp"), $current_time_str . "\n");
+
+            //update database / set version number
+            $this->core->getQueries()->insertVersionDetails($gradeable->getId(), $user_id, null, $new_version, $current_time);
+
+            //add to grading queue
+            $queue_file_helper = implode("__", [
+                $this->core->getConfig()->getTerm(),
+                $this->core->getConfig()->getCourse(),
+                $gradeable->getId(),
+                $user_id,
+                $new_version
+            ]);
+
+            $queue_file = FileUtils::joinPaths(
+                $this->core->getConfig()->getSubmittyPath(),
+                "to_be_graded_queue",
+                $queue_file_helper
+            );
+
+            $queue_data = [
+                "term" => $this->core->getConfig()->getTerm(),
+                "course" => $this->core->getConfig()->getCourse(),
+                "gradeable" => $gradeable->getId(),
+                "required_capabilities" => $gradeable->getAutogradingConfig()->getRequiredCapabilities(),
+                "max_possible_grading_time" => $gradeable->getAutogradingConfig()->getMaxPossibleGradingTime(),
+                "queue_time" => $current_time,
+                "user" => $user_id,
+                "team" => "",
+                "who" => $user_id,
+                "is_team" => false,
+                "version" => $new_version,
+                "vcs_checkout" => false
+            ];
+
+            //add file to directory which will trigger autograding
+            if (@file_put_contents($queue_file, FileUtils::encodeJson($queue_data), LOCK_EX) === false) {
+                return $this->uploadResult("Failed to create file for grading queue.", false);
+            }
+
+            $success_count++;
+        }
+
+        $result = "Successfully submitted placeholder PDF for all $success_count students.";
+        return $this->uploadResult($result);
+    }
+
+    /**
+     * Function to submit the same "blank" pdf for all teams on a specific gradeable.
+     * The file that is submitted can be found here:
+     * /usr/local/submitty/more_autograding_examples/pdf_exam/submissions/bulk_upload_placeholder.pdf
+     * JSON error checking works similarly to ajaxUpload... or similar type functions.
+     * Logic works similarly to generateBlankSubmissions.
+    *
+    * @param string $gradeable_id
+    * @return JsonResponse
+     */
+    #[AccessControl(role: "INSTRUCTOR")]
+    #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/generate_blank_submissions_for_teams", methods: ["POST"])]
+    public function generateBlankSubmissionsForTeams($gradeable_id) {
+
+        $gradeable = $this->tryGetElectronicGradeable($gradeable_id);
+        if ($gradeable === null) {
+            return $this->uploadResult("Invalid gradeable id '{$gradeable_id}'", false);
+        }
+
+        $pdf_path = FileUtils::joinPaths(
+            "/usr",
+            "local",
+            "submitty",
+            "more_autograding_examples",
+            "pdf_exam",
+            "submissions",
+            "bulk_upload_placeholder.pdf"
+        );
+
+        if (!is_file($pdf_path)) {
+            return $this->uploadResult("Placeholder PDF not found at '{$pdf_path}'", false);
+        }
+
+        $current_time = $this->core->getDateTimeNow()->format("Y-m-d H:i:sO");
+        $current_time_str = $current_time . " " . $this->core->getConfig()->getTimezone()->getName();
+        $admin_user_id = $this->core->getUser()->getId();
+
+        $teams = $this->core->getQueries()->getTeamsByGradeableId($gradeable_id);
+        $success_count = 0;
+
+        foreach ($teams as $team) {
+            $team_id = $team->getId();
+
+            $graded_gradeable = $this->core->getQueries()->getGradedGradeable($gradeable, null, $team_id);
+            $highest_version = 0;
+            if ($graded_gradeable !== null && $graded_gradeable->getAutoGradedGradeable() !== null) {
+                $highest_version = $graded_gradeable->getAutoGradedGradeable()->getHighestVersion();
+            }
+            $new_version = $highest_version + 1;
+
+            //user directory
+            $team_path = FileUtils::joinPaths(
+                $this->core->getConfig()->getCoursePath(),
+                "submissions",
+                $gradeable->getId(),
+                $team_id
+            );
+
+            //path for submission version
+            $version_path = FileUtils::joinPaths(
+                $team_path,
+                $new_version
+            );
+
+            FileUtils::createDir($version_path, true);
+
+            //path for submission directory
+            $version_path_submission = FileUtils::joinPaths(
+                $version_path,
+                "bulk_upload_placeholder.pdf"
+            );
+
+            //copy pdf to student version directory
+            @copy($pdf_path, $version_path_submission);
+
+            //write settings file
+            $settings_file = FileUtils::joinPaths(
+                $team_path,
+                "user_assignment_settings.json"
+            );
+            $json = [];
+
+            if (file_exists($settings_file)) {
+                $json = FileUtils::readJsonFile($settings_file);
+            }
+            $json["active_version"] = $new_version;
+            $json["history"][] = [
+                "version" => $new_version,
+                "time" => $current_time_str,
+                "who" => $admin_user_id,
+                "type" => "upload"
+            ];
+
+            @file_put_contents($settings_file, FileUtils::encodeJson($json));
+
+            //write timestamp file
+            @file_put_contents(FileUtils::joinPaths($version_path, ".submit.timestamp"), $current_time_str . "\n");
+
+            //update database / set version number
+            $this->core->getQueries()->insertVersionDetails($gradeable->getId(), null, $team_id, $new_version, $current_time);
+
+            //add to grading queue
+            $queue_file_helper = implode("__", [
+                $this->core->getConfig()->getTerm(),
+                $this->core->getConfig()->getCourse(),
+                $gradeable->getId(),
+                $team_id,
+                $new_version
+            ]);
+
+            $queue_file = FileUtils::joinPaths(
+                $this->core->getConfig()->getSubmittyPath(),
+                "to_be_graded_queue",
+                $queue_file_helper
+            );
+
+            $queue_data = [
+                "term" => $this->core->getConfig()->getTerm(),
+                "course" => $this->core->getConfig()->getCourse(),
+                "gradeable" => $gradeable->getId(),
+                "required_capabilities" => $gradeable->getAutogradingConfig()->getRequiredCapabilities(),
+                "max_possible_grading_time" => $gradeable->getAutogradingConfig()->getMaxPossibleGradingTime(),
+                "queue_time" => $current_time,
+                "user" => null,
+                "team" => $team_id,
+                "who" => $team_id,
+                "is_team" => true,
+                "version" => $new_version,
+                "vcs_checkout" => false
+            ];
+
+            //add file to directory which will trigger autograding
+            if (@file_put_contents($queue_file, FileUtils::encodeJson($queue_data), LOCK_EX) === false) {
+                return $this->uploadResult("Failed to create file for grading queue.", false);
+            }
+
+            $success_count++;
+        }
+
+        $result = "Successfully submitted placeholder PDF for all $success_count teams.";
+        return $this->uploadResult($result);
+    }
+
+    /**
      * Function that uploads a bulk PDF to the uploads/bulk_pdf folder. Splits it into PDFs of the page
      * size entered and places in the uploads/split_pdf folder.
      * Its error checking has overlap with ajaxUploadSubmission.
-     *
-     * @AccessControl(role="FULL_ACCESS_GRADER")
      */
+    #[AccessControl(role: "FULL_ACCESS_GRADER")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/bulk", methods: ["POST"])]
     public function ajaxBulkUpload($gradeable_id) {
         $is_qr = isset($_POST['use_qr_codes']) && $_POST['use_qr_codes'] === "true";
@@ -461,7 +777,8 @@ class SubmissionController extends AbstractController {
                     "use_ocr"   => $use_ocr
                 ];
 
-                $bulk_upload_job  = "/var/local/submitty/daemon_job_queue/bulk_upload_" . $uploaded_file["name"][$i] . ".json";
+                $daemon_job_queue_path = FileUtils::joinPaths($this->core->getConfig()->getSubmittyPath(), "daemon_job_queue");
+                $bulk_upload_job  = FileUtils::joinPaths($daemon_job_queue_path, "bulk_upload_" . $uploaded_file["name"][$i] . ".json");
 
                 //add new job to queue
                 if (!file_put_contents($bulk_upload_job, json_encode($qr_upload_data, JSON_PRETTY_PRINT))) {
@@ -487,7 +804,8 @@ class SubmissionController extends AbstractController {
                     "is_qr"     => false
                 ];
 
-                $bulk_upload_job  = "/var/local/submitty/daemon_job_queue/bulk_upload_" . rawurlencode($uploaded_file["name"][$i]) . ".json";
+                $daemon_job_queue_path = FileUtils::joinPaths($this->core->getConfig()->getSubmittyPath(), "daemon_job_queue");
+                $bulk_upload_job  = FileUtils::joinPaths($daemon_job_queue_path, "bulk_upload_" . rawurlencode($uploaded_file["name"][$i]) . ".json");
 
                 // exec() and similar functions are disabled by security policy,
                 // so we are using a python script via CGI to validate whether file is divisible by num_page or not.
@@ -529,9 +847,9 @@ class SubmissionController extends AbstractController {
      * to the json_buffer of the Output object, returning a true or false on whether or not it succeeded or not.
      * Has overlap with ajaxUploadSubmission
      *
-     * @AccessControl(role="FULL_ACCESS_GRADER")
      * @return boolean
      */
+    #[AccessControl(role: "FULL_ACCESS_GRADER")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/split_pdf/upload", methods: ["POST"])]
     public function ajaxUploadSplitItem($gradeable_id, $merge = null, $clobber = null) {
         // check for whether the item should be merged with previous submission
@@ -557,11 +875,15 @@ class SubmissionController extends AbstractController {
 
         $tmp_ids = $_POST['user_id'];
         if (is_array($tmp_ids)) {
-            $user_ids = array_filter($_POST['user_id']);
+            $user_ids = array_filter($_POST['user_id'], function ($value) {
+                return $value !== null && $value !== '';
+            });
         }
         else {
             $user_ids = [$tmp_ids];
-            $user_ids = array_filter($user_ids);
+            $user_ids = array_filter($user_ids, function ($value) {
+                return $value !== '';
+            });
         }
 
         //This grabs the first user in the list. If this is a team assignment, they will be the team leader.
@@ -648,10 +970,25 @@ class SubmissionController extends AbstractController {
             return $this->uploadResult("Failed to make folder for this assignment for the user.", false);
         }
 
+        // Acquire lock to prevent race conditions when creating new versions (e.g., bulk upload race condition)
+        $lock_file = FileUtils::joinPaths($user_path, "submission.lock");
+        $lock_fp = fopen($lock_file, "c");
+        if (!$lock_fp || !flock($lock_fp, LOCK_EX)) {
+            return $this->uploadResult("Failed to acquire lock for submission.", false);
+        }
+
+        // Re-fetch the graded gradeable to ensure we have the most up-to-date version number
+        $graded_gradeable = $this->core->getQueries()->getGradedGradeable($gradeable, $user_id, null);
+        if ($gradeable->isTeamAssignment()) {
+            $graded_gradeable = $this->core->getQueries()->getGradedGradeable($gradeable, $leader);
+        }
+
         $new_version = $graded_gradeable->getAutoGradedGradeable()->getHighestVersion() + 1;
         $version_path = FileUtils::joinPaths($user_path, $new_version);
 
         if (!FileUtils::createDir($version_path)) {
+            flock($lock_fp, LOCK_UN);
+            fclose($lock_fp);
             return $this->uploadResult("Failed to make folder for the current version.", false);
         }
 
@@ -722,10 +1059,6 @@ class SubmissionController extends AbstractController {
         //do the same thing for images
         $i = 1;
         foreach ($image_files as $image) {
-            // copy over the uploaded image
-            if (!@copy($image, FileUtils::joinPaths($version_path, ".upload_page_" . sprintf("%02d", $i) . "." . $image_extension))) {
-                return $this->uploadResult("Failed to copy uploaded image {$image} to current submission.", false);
-            }
             if (!@unlink($image)) {
                 return $this->uploadResult("Failed to delete the uploaded image {$image} from temporary storage.", false);
             }
@@ -828,7 +1161,34 @@ class SubmissionController extends AbstractController {
         else {
             $this->core->getQueries()->insertVersionDetails($gradeable->getId(), $user_id, null, $new_version, $current_time);
         }
+        $generate_images_data = [
+            "job" => "GeneratePdfImages",
+            "pdf_file_path" => FileUtils::joinPaths($version_path, $uploaded_file_base_name),
+            "redactions" => array_map(
+                function (Redaction $redaction) {
+                    return [
+                        'page_number' => $redaction->getPageNumber(),
+                        'coordinates' => [$redaction->getX1(), $redaction->getY1(), $redaction->getX2(), $redaction->getY2()],
+                    ];
+                },
+                $gradeable->getRedactions()
+            ),
+            "output_dir" => str_replace("submissions", "submissions_processed", $version_path),
+        ];
 
+        $daemon_job_queue_path = FileUtils::joinPaths($this->core->getConfig()->getSubmittyPath(), "daemon_job_queue");
+        $generate_images_job  = FileUtils::joinPaths($daemon_job_queue_path, "generate_images_" . $who_id . "_" . $new_version . ".json");
+
+        //add new job to queue
+        if (!file_put_contents($generate_images_job, json_encode($generate_images_data, JSON_PRETTY_PRINT))) {
+            $this->core->getOutput()->renderJsonFail("Failed to write GeneratePdfImages job");
+            flock($lock_fp, LOCK_UN);
+            fclose($lock_fp);
+            return $this->uploadResult("Failed to write GeneratePdfImages job", false);
+        }
+
+        flock($lock_fp, LOCK_UN);
+        fclose($lock_fp);
         return $this->uploadResult("Successfully uploaded version {$new_version} for {$gradeable->getTitle()} for {$who_id}");
     }
 
@@ -836,9 +1196,9 @@ class SubmissionController extends AbstractController {
      * Function for deleting a split item from the uploads/split_pdf/gradeable_id/timestamp folder. This should be called via AJAX,
      * saving the result to the json_buffer of the Output object, returning a true or false on whether or not it succeeded or not.
      *
-     * @AccessControl(role="FULL_ACCESS_GRADER")
      * @return boolean
      */
+    #[AccessControl(role: "FULL_ACCESS_GRADER")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/split_pdf/delete", methods: ["POST"])]
     public function ajaxDeleteSplitItem($gradeable_id) {
         $gradeable = $this->tryGetElectronicGradeable($gradeable_id);
@@ -863,6 +1223,10 @@ class SubmissionController extends AbstractController {
         );
 
         $uploaded_file = rawurldecode(htmlspecialchars_decode($uploaded_file));
+
+        if (!$this->core->getAccess()->canI("path.write", ["path" => $uploaded_file, "dir" => "split_pdf"])) {
+            return $this->uploadResult("Invalid path", false);
+        }
 
         if (!@unlink($uploaded_file)) {
             return $this->uploadResult("Failed to delete the uploaded file {$uploaded_file} from temporary storage.", false);
@@ -892,9 +1256,9 @@ class SubmissionController extends AbstractController {
     }
     /**
      * function for counting the number of submissions to be regraded
-     * @AccessControl(role="INSTRUCTOR")
      * @return JsonResponse
      */
+    #[AccessControl(role: "INSTRUCTOR")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/regrade/count", methods: ["POST"])]
     public function ajaxCountRegrade(): JsonResponse {
         $gradeable = $this->tryGetElectronicGradeable($_POST['gradeable_id']);
@@ -922,9 +1286,9 @@ class SubmissionController extends AbstractController {
 
     /**
      * Function for regrading submissions
-     * @AccessControl(role="INSTRUCTOR")
      * @return array
      */
+    #[AccessControl(role: "INSTRUCTOR")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/regrade", methods: ["POST"])]
     public function ajaxRegrade($gradeable_id): array {
         $gradeable = $this->tryGetElectronicGradeable($gradeable_id);
@@ -938,41 +1302,43 @@ class SubmissionController extends AbstractController {
             return $this->uploadResult("Invalid user id.", false);
         }
 
-        if (!isset($_POST['regrade']) || !isset($_POST['regrade_all']) || !isset($_POST['regrade_all_students_all'])) {
-            return $this->uploadResult("Invalid user id.", false);
-        }
-        $who_id = "";
-        //grab all graded gradeables for this gradeable
-        $order = new GradingOrder($this->core, $gradeable, $this->core->getUser(), true);
-        $order->sort("id", "ASC");
-        $graded_gradeables = [];
-        /** @var GradedGradeable $g */
-        foreach ($order->getSortedGradedGradeables() as $g) {
-            if ($g->getAutoGradedGradeable()->getActiveVersion() > 0) {
-                $graded_gradeables[] = $g;
-            }
-        }
-
+        // regrade - regrade the active version for one selected student ($user_id) who submitted a certain gradeable
+        // regrade_all - regrade every version for one selected student ($user_id) who submitted a certain gradeable
+        // regrade_all_students - regrade the active version for every student who submitted a certain gradeable - default behavior
+        // regrade_all_students_all - regrade every version for every student who submitted a certain gradeable
         $regrade = $_POST['regrade'];
         $regrade_all = $_POST['regrade_all'];
         $regrade_all_students_all = $_POST['regrade_all_students_all'];
         $user_id = $_POST['user_id'];
 
-        $count = 0;
-        foreach ($graded_gradeables as $g) {
-            //if only regrading one student/teams assignments(s), skip gradeables from other submitters
-            if ($regrade === 'true' || $regrade_all === 'true') {
-                if ($gradeable->isTeamAssignment()) {
-                    if ($user_id !== $g->getSubmitter()->getTeam()->getMemberUsers()[0]->getId()) {
-                        continue;
-                    }
-                }
-                else {
-                    if ($user_id !== $g->getSubmitter()->getId()) {
-                        continue;
-                    }
+        if (!isset($regrade) || !isset($regrade_all) || !isset($regrade_all_students_all)) {
+            return $this->uploadResult("Invalid regrade mode.", false);
+        }
+
+        $graded_gradeables = [];
+        // if we are only regrading one user, only get that one gradeable
+        if (Utils::getBooleanValue($regrade) || Utils::getBooleanValue($regrade_all)) {
+            foreach ($this->core->getQueries()->getGradedGradeables([$gradeable], $user_id) as $g) {
+                if ($g->getAutoGradedGradeable()->getActiveVersion() > 0) {
+                    $graded_gradeables[] = $g;
                 }
             }
+        }
+        else {
+            //grab all graded gradeables for this gradeable
+            $order = new GradingOrder($this->core, $gradeable, $this->core->getUser(), true);
+            $order->sort("id", "ASC");
+            /** @var GradedGradeable $g */
+            foreach ($order->getSortedGradedGradeables() as $g) {
+                if ($g->getAutoGradedGradeable()->getActiveVersion() > 0) {
+                    $graded_gradeables[] = $g;
+                }
+            }
+        }
+
+        $who_id = "";
+        $count = 0;
+        foreach ($graded_gradeables as $g) {
             //determine how many times the next loop should loop
             if ($regrade_all_students_all === 'true' || $regrade_all === 'true') {
                 $limit = $g->getAutoGradedGradeable()->getHighestVersion();
@@ -1023,6 +1389,7 @@ class SubmissionController extends AbstractController {
                     "max_possible_grading_time" => $gradeable->getAutogradingConfig()->getMaxPossibleGradingTime(),
                     "queue_time" => $this->core->getDateTimeNow()->format("Y-m-d H:i:sO"),
                     'regrade' => true,
+                    'regrade_by' => $this->core->getUser()->getId(),
                     "required_capabilities" => $gradeable->getAutogradingConfig()->getRequiredCapabilities(),
                     "term" => $this->core->getConfig()->getTerm(),
                     "team" => $team_id,
@@ -1054,11 +1421,9 @@ class SubmissionController extends AbstractController {
      */
     #[Route('/api/{_semester}/{_course}/gradeable/{gradeable_id}/values', methods: ['GET'])]
     public function ajaxGetGradeableValues(string $gradeable_id): JsonResponse {
-        $user_id = $_GET['user_id'] ?? '';
-        // Instructors can get values for other users, otherwise require the $_GET user id to be the same as the
-        // API authenticated user.
-        if ($this->core->getUser()->getGroup() !== User::GROUP_INSTRUCTOR && ($user_id !== $this->core->getUser()->getId())) {
-            return JsonResponse::getFailResponse('API key and specified user_id are not for the same user.');
+        $user_id = $this->core->getUser()->getId();
+        if ($this->core->getUser()->getGroup() === \app\models\User::GROUP_INSTRUCTOR) {
+            $user_id = $_GET['user_id'] ?? $user_id;
         }
 
         try {
@@ -1071,7 +1436,6 @@ class SubmissionController extends AbstractController {
         $graded_gradeable = $this->core->getQueries()->getGradedGradeable(
             $gradeable,
             $user_id,
-            $gradeable->isTeamAssignment()
         );
 
         if ($graded_gradeable === null) {
@@ -1088,6 +1452,16 @@ class SubmissionController extends AbstractController {
                 $testcase_array = array_filter(array_map(function (AutoGradedTestcase $testcase) {
                     $testcase_config = $testcase->getTestcase();
                     if ($testcase->canView()) {
+                        $autochecks = [];
+                        foreach ($testcase->getAutochecks() as $autocheck) {
+                            $autochecks[] = [
+                                'description' => $autocheck->getDescription(),
+                                'messages' => $autocheck->getMessages(),
+                                'diff_viewer' => $autocheck->getDiffViewer(),
+                                'expected' => $autocheck->getDiffViewer()->getDisplayExpected(),
+                                'actual' => $autocheck->getDiffViewer()->getDisplayActual()
+                            ];
+                        }
                         return [
                             'name' => $testcase_config->getName(),
                             'details' => $testcase_config->getDetails(),
@@ -1095,7 +1469,8 @@ class SubmissionController extends AbstractController {
                             'points_available' => $testcase_config->getPoints(),
                             'has_extra_results' => $testcase->hasAutochecks(),
                             'points_received' => $testcase->getPoints(),
-                            'testcase_message' => $testcase_config->canViewTestcaseMessage() ? $testcase->getMessage() : ''
+                            'testcase_message' => $testcase_config->canViewTestcaseMessage() ? $testcase->getMessage() : '',
+                            'autochecks' => $autochecks,
                         ];
                     }
                     else {
@@ -1392,6 +1767,20 @@ class SubmissionController extends AbstractController {
             if (!empty($tmp)) {
                 for ($i = 0; $i < $num_parts; $i++) {
                     if (count($tmp[$i]) > 0) {
+                        foreach ($tmp[$i] as $prev_filename) {
+                            if (!is_string($prev_filename)) {
+                                return $this->uploadResult("Invalid previous file name.", false);
+                            }
+                            if (
+                                $prev_filename === ''
+                                || $prev_filename === '.'
+                                || $prev_filename === '..'
+                                || $prev_filename !== basename($prev_filename)
+                                || !FileUtils::isValidFileName($prev_filename)
+                            ) {
+                                return $this->uploadResult("Invalid previous file name '{$prev_filename}'.", false);
+                            }
+                        }
                         $previous_files_src[$i + 1] = $tmp[$i];
                         $previous_files_dst[$i + 1] = $tmp[$i];
                     }
@@ -1438,6 +1827,7 @@ class SubmissionController extends AbstractController {
                     for ($i = 1; $i <= $num_parts; $i++) {
                         if (isset($uploaded_files[$i])) {
                             $current_files_set = array_flip($uploaded_files[$i]["name"]);
+                            $current_files_base_set = array_map(fn($name) => pathinfo($name, PATHINFO_FILENAME), $uploaded_files[$i]["name"]);
                             $previous_files_src[$i] = [];
                             $previous_files_dst[$i] = [];
                             $to_search = FileUtils::joinPaths($previous_part_path[$i], "*");
@@ -1446,7 +1836,8 @@ class SubmissionController extends AbstractController {
                             foreach ($filenames as $filename) {
                                 $file_base_name = basename($filename);
                                 $previous_files_src[$i][$j] = $file_base_name;
-                                if (!$clobber && isset($current_files_set[$file_base_name])) {
+                                $old_file_base = pathinfo($file_base_name, PATHINFO_FILENAME);
+                                if (!$clobber && (isset($current_files_set[$file_base_name]) || in_array($old_file_base, $current_files_base_set, true))) {
                                     $parts = explode(".", $file_base_name);
                                     $parts[0] .= "_version_" . $highest_version;
                                     $file_base_name = implode(".", $parts);
@@ -1485,7 +1876,15 @@ class SubmissionController extends AbstractController {
                                 return $this->uploadResult("Error: You may not use quotes, backslashes or angle brackets in your filename for files inside " . $uploaded_files[$i]["name"][$j] . ".", false);
                             }
                             $uploaded_files[$i]["is_zip"][$j] = true;
-                            $file_size += FileUtils::getZipSize($uploaded_files[$i]["tmp_name"][$j]);
+                            $reported_size = FileUtils::getZipSize($uploaded_files[$i]["tmp_name"][$j]);
+                            $file_size += $reported_size;
+                            # Check size on each zip to ensure validation will not decompress a zip file that is too large
+                            if ($file_size > $max_size) {
+                                return $this->uploadResult("File(s) uploaded too large.  Maximum size is " . ($max_size / 1000) . " kb. Uploaded file(s) was " . ($file_size / 1000) . " kb.", false);
+                            }
+                            if (!FileUtils::validateZipFileSize($uploaded_files[$i]["tmp_name"][$j])) {
+                                return $this->uploadResult("Corrupted ZIP file for " . $uploaded_files[$i]["name"][$j] . ".", false);
+                            }
                         }
                         else {
                             if (FileUtils::isValidFileName($uploaded_files[$i]["name"][$j]) === false) {
@@ -1683,6 +2082,58 @@ class SubmissionController extends AbstractController {
         }
 
 
+        $has_docx = false;
+        if ($vcs_checkout === false) {
+            for ($i = 1; $i <= $num_parts; $i++) {
+                if (isset($uploaded_files[$i])) {
+                    for ($j = 0; $j < $count[$i]; $j++) {
+                        if (strtolower(pathinfo($uploaded_files[$i]["name"][$j], PATHINFO_EXTENSION)) === "docx") {
+                            $has_docx = true;
+                            break 2;
+                        }
+                    }
+                }
+
+                // Check for docx files in extracted directories
+                if (isset($part_path[$i]) && is_dir($part_path[$i])) {
+                    $extracted_files = new \RecursiveIteratorIterator(
+                        new \RecursiveDirectoryIterator($part_path[$i])
+                    );
+                    foreach ($extracted_files as $file) {
+                        if ($file->isFile() && strtolower($file->getExtension()) === 'docx') {
+                            $has_docx = true;
+                            break 2;
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($has_docx) {
+            // Add to queue to convert Word documents to PDF files for viewing
+            $docx_queue_data = [
+                "job" => "DocxToPDF",
+                "term" => $this->core->getConfig()->getTerm(),
+                "course" => $this->core->getConfig()->getCourse(),
+                "gradeable" => $gradeable->getId(),
+                "user" => $user_id,
+                "version" => $new_version
+            ];
+
+            $docx_queue_file_helper = implode("__", ["docx_to_pdf", $this->core->getConfig()->getTerm(), $this->core->getConfig()->getCourse(),
+            $gradeable->getId(), $who_id, $new_version]);
+            $docx_queue_file = FileUtils::joinPaths(
+                $this->core->getConfig()->getSubmittyPath(),
+                "daemon_job_queue",
+                $docx_queue_file_helper
+            );
+
+            if (@file_put_contents($docx_queue_file, FileUtils::encodeJson($docx_queue_data), LOCK_EX) === false) {
+                return $this->uploadResult("Failed to create file for pdf generation queue.", false);
+            }
+        }
+
+
         $queue_file_helper = [$this->core->getConfig()->getTerm(), $this->core->getConfig()->getCourse(),
             $gradeable->getId(), $who_id, $new_version];
         $queue_file_helper = implode("__", $queue_file_helper);
@@ -1872,6 +2323,17 @@ class SubmissionController extends AbstractController {
                 );
             }
             $ta = true;
+        }
+
+        // Students may only change their own version. Their user id resolves to their team on team gradeables.
+        if (!$ta && $who !== null && $who !== $this->core->getUser()->getId()) {
+            $msg = "You do not have access to that submission.";
+            $this->core->addErrorMessage($msg);
+            return new MultiResponse(
+                JsonResponse::getFailResponse($msg),
+                null,
+                new RedirectResponse($this->core->buildCourseUrl())
+            );
         }
 
         $gradeable = $this->tryGetElectronicGradeable($gradeable_id);
@@ -2079,9 +2541,7 @@ class SubmissionController extends AbstractController {
         return JsonResponse::getSuccessResponse($has_results);
     }
 
-    /**
-     * @AccessControl(role="FULL_ACCESS_GRADER")
-     */
+    #[AccessControl(role: "FULL_ACCESS_GRADER")]
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/bulk_stats")]
     public function showBulkStats($gradeable_id) {
         $course_path = $this->core->getConfig()->getCoursePath();
@@ -2182,12 +2642,24 @@ class SubmissionController extends AbstractController {
             $this->core->getConfig()->getTerm(),
             $this->core->getConfig()->getCourse(),
             implode('/', $path_parts),
-            $g->getVcsSubdirectory()
+            $g->getVcsSubdirectory(),
+            $this->core->getConfig()->getSubmittyPath()
         );
 
         $this->core->addSuccessMessage("Repository creation requested.");
         return new RedirectResponse(
             $this->core->buildCourseUrl(['gradeable', $gradeable_id])
         );
+    }
+    #[Route("/api/{term}/{course}/gradeables", methods: ['GET'])]
+    public function viewUsersGradeableList(string $term, string $course): JsonResponse {
+        if (!$this->core->getQueries()->courseExists($term, $course)) {
+            return JsonResponse::getFailResponse("Course $course for term $term does not exist");
+        }
+        $user = $this->core->getUser();
+        $this->core->loadCourseConfig($term, $course);
+        $this->core->loadCourseDatabase();
+        $gradeables = new GradeableList($this->core, $user);
+        return JsonResponse::getSuccessResponse($gradeables->toJson());
     }
 }

@@ -6,6 +6,7 @@ use app\controllers\AbstractController;
 use app\models\gradeable\GradedGradeable;
 use app\models\Notification;
 use app\models\Email;
+use app\libraries\Utils;
 use app\libraries\response\MultiResponse;
 use app\libraries\response\JsonResponse;
 use app\libraries\response\WebResponse;
@@ -47,7 +48,7 @@ class GradeInquiryController extends AbstractController {
             return JsonResponse::getFailResponse("No graded gradeable found for submitter");
         }
 
-        $can_inquiry = $this->core->getAccess()->canI("grading.electronic.grade_inquiry", ['graded_gradeable' => $graded_gradeable]) && $user->accessGrading();
+        $can_inquiry = $this->core->getAccess()->canI("grading.electronic.grade_inquiry", ['graded_gradeable' => $graded_gradeable]);
         if (!($graded_gradeable->getSubmitter()->hasUser($user) || $can_inquiry)) {
             return MultiResponse::JsonOnlyResponse(
                 JsonResponse::getFailResponse('Insufficient permissions to create grade inquiry')
@@ -183,7 +184,7 @@ class GradeInquiryController extends AbstractController {
         $can_inquiry = $this->core->getAccess()->canI(
             "grading.electronic.grade_inquiry",
             ['graded_gradeable' => $graded_gradeable]
-        ) && $user->accessGrading();
+        );
         if (!($graded_gradeable->getSubmitter()->hasUser($user) || $can_inquiry)) {
             return "";
         }
@@ -237,7 +238,7 @@ class GradeInquiryController extends AbstractController {
             return JsonResponse::getFailResponse("Failed to get submitter");
         }
 
-        $can_inquiry = $this->core->getAccess()->canI("grading.electronic.grade_inquiry", ['graded_gradeable' => $graded_gradeable]) && $user->accessGrading();
+        $can_inquiry = $this->core->getAccess()->canI("grading.electronic.grade_inquiry", ['graded_gradeable' => $graded_gradeable]);
         if (!($graded_gradeable->getSubmitter()->hasUser($user) || $can_inquiry)) {
             return JsonResponse::getFailResponse('Insufficient permissions to change grade inquiry status');
         }
@@ -279,14 +280,28 @@ class GradeInquiryController extends AbstractController {
 
     /**
      * @param string $gradeable_id
-     * @return MultiResponse
+     * @return MultiResponse|JsonResponse
      */
     #[Route("/courses/{_semester}/{_course}/gradeable/{gradeable_id}/grade_inquiry/discussion", methods: ["POST"])]
     public function getGradeInquiryDiscussion($gradeable_id) {
-        $submitter_id = $_POST['submitter_id'];
+        $submitter_id = $_POST['submitter_id'] ?? '';
 
-        $gradeable = $this->tryGetGradeable($gradeable_id);
-        $graded_gradeable = $this->tryGetGradedGradeable($gradeable, $submitter_id);
+        $gradeable = $this->tryGetGradeable($gradeable_id, false);
+        if ($gradeable === false) {
+            return JsonResponse::getFailResponse('Could not find gradeable');
+        }
+
+        $graded_gradeable = $this->tryGetGradedGradeable($gradeable, $submitter_id, false);
+        if ($graded_gradeable === false) {
+            return JsonResponse::getFailResponse('No graded gradeable found for submitter');
+        }
+
+        $user = $this->core->getUser();
+        $can_view = $graded_gradeable->getSubmitter()->hasUser($user)
+            || $this->core->getAccess()->canI("grading.electronic.grade_inquiry", ['graded_gradeable' => $graded_gradeable]);
+        if (!$can_view) {
+            return JsonResponse::getFailResponse('Insufficient permissions to view grade inquiry');
+        }
 
         $this->core->getOutput()->useHeader(false);
         $this->core->getOutput()->useFooter(false);
@@ -427,7 +442,14 @@ class GradeInquiryController extends AbstractController {
      */
     private function sendSocketMessage(array $msg_array): void {
         $msg_array['user_id'] = $this->core->getUser()->getId();
-        $msg_array['page'] = $this->core->getConfig()->getTerm() . '-' . $this->core->getConfig()->getCourse() . '-' . $msg_array['g_id'] . '_' . $msg_array['submitter_id'];
+        $params = [
+            'page' => 'grade_inquiry',
+            'term' => $this->core->getConfig()->getTerm(),
+            'course' => $this->core->getConfig()->getCourse(),
+            'gradeable_id' => isset($msg_array['g_id']) ? strval($msg_array['g_id']) : null,
+            'submitter_id' => isset($msg_array['submitter_id']) ? strval($msg_array['submitter_id']) : null,
+        ];
+        $msg_array['page'] = Utils::buildWebSocketPageIdentifier($params);
 
         try {
             $client = new Client($this->core);

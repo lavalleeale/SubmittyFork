@@ -2,6 +2,7 @@
 
 namespace app\views\submission;
 
+use app\authentication\SamlAuthentication;
 use app\exceptions\NotebookException;
 use app\libraries\CodeMirrorUtils;
 use app\libraries\DateUtils;
@@ -532,10 +533,6 @@ class HomeworkView extends AbstractView {
         $this->core->getOutput()->addInternalJs('markdown-code-highlight.js');
         CodeMirrorUtils::loadDefaultDependencies($this->core);
 
-        $has_overridden_grades = false;
-        if (!is_null($graded_gradeable)) {
-            $graded_gradeable->hasOverriddenGrades();
-        }
         $vcs_partial_path = '';
         $vcs_partial_path = $gradeable->getVcsPartialPath();
         $vcs_partial_path = str_replace('{$vcs_type}', $this->core->getConfig()->getVcsType(), $vcs_partial_path);
@@ -560,6 +557,23 @@ class HomeworkView extends AbstractView {
 
         $recent_version_url = $graded_gradeable ? $this->core->buildCourseUrl(['gradeable', $gradeable->getId()]) . '/' . $graded_gradeable->getAutoGradedGradeable()->getHighestVersion() : null;
         $numberUtils = new NumberUtils();
+        $has_overridden_grades = $graded_gradeable !== null && $graded_gradeable->hasOverriddenGrades();
+
+        $autograding_config = $gradeable->getAutogradingConfig();
+
+        $max_submissions = $autograding_config->getMaxSubmissions();
+        $penalty_free_submissions = $max_submissions - $highest_version;
+        $max_submission_size = $autograding_config->getMaxSubmissionSize();
+        $user_assignment_settings_path = FileUtils::joinPaths(
+            $this->core->getConfig()->getCoursePath(),
+            'submissions',
+            $gradeable->getId(),
+            $this->core->getUser()->getId(),
+            'user_assignment_settings.json'
+        );
+        $user_assignment_settings_missing = $highest_version > 0 && !file_exists($user_assignment_settings_path);
+        $user_assignment_settings_unreadable = $highest_version > 0 && file_exists($user_assignment_settings_path) && !is_readable($user_assignment_settings_path);
+
         return $output . $this->core->getOutput()->renderTwigTemplate('submission/homework/SubmitBox.twig', [
             'course' => $this->core->getConfig()->getCourse(),
             'term' => $this->core->getConfig()->getTerm(),
@@ -595,9 +609,12 @@ class HomeworkView extends AbstractView {
             'min_team_member_late_days' => $min_team_member_late_days,
             'min_team_member_late_days_exception' => $min_team_member_late_days_exception,
             'num_inputs' => isset($notebook_inputs) ? count($notebook_inputs) : 0,
-            'max_submissions' => $gradeable->getAutogradingConfig()->getMaxSubmissions(),
+            'max_submissions' => $max_submissions,
+            'penalty_free_submissions' => $penalty_free_submissions,
             'display_version' => $display_version,
             'highest_version' => $highest_version,
+            'user_assignment_settings_missing' => $user_assignment_settings_missing,
+            'user_assignment_settings_unreadable' => $user_assignment_settings_unreadable,
             'student_page' => $student_page,
             'students_full' => $students_full,
             'student_id' => $student_id,
@@ -623,9 +640,13 @@ class HomeworkView extends AbstractView {
             'upload_message' => $this->core->getConfig()->getUploadMessage(),
             "csrf_token" => $this->core->getCsrfToken(),
             'has_overridden_grades' => $has_overridden_grades,
+            'overridden_grade' => $has_overridden_grades ? $graded_gradeable->getTotalScore() : null,
+            'rainbow_grades_active' => $this->core->getConfig()->displayRainbowGradesSummary(),
+            'rainbow_grades_url' => $this->core->buildCourseUrl(['grades']),
             'max_file_size' => Utils::returnBytes(ini_get('upload_max_filesize')),
             'max_post_size' => Utils::returnBytes(ini_get('post_max_size')),
             'max_file_uploads' => ini_get('max_file_uploads'),
+            'max_submission_size' => $max_submission_size,
             'is_notebook' => $config->isNotebookGradeable(),
             'viewing_inactive_version' => $viewing_inactive_version,
             'allowed_minutes' => $gradeable->getUserAllowedTime($this->core->getUser()),
@@ -633,7 +654,7 @@ class HomeworkView extends AbstractView {
             'is_grader_view' => false,
             'recent_version_url' => $recent_version_url,
             'git_auth_token_url' => $this->core->buildUrl(['authentication_tokens']),
-            'git_auth_token_required' => false,
+            'git_auth_token_required' => $this->core->getAuthentication() instanceof SamlAuthentication,
             'vcs_repo_exists' => $vcs_repo_exists,
             'vcs_generate_repo_url' => $this->core->buildCourseUrl(['gradeable', $gradeable->getId(), 'generate_repo'])
         ]);
@@ -1030,16 +1051,8 @@ class HomeworkView extends AbstractView {
                     'results' => 0,
                 ]);
             }
-
-            if ($version_instance->isQueued()) {
-                $param = array_merge($param, [
-                    'queue_pos' => $version_instance->getQueuePosition(),
-                    'queue_total' => $this->core->getGradingQueue()->getQueueCount()
-                ]);
-            }
         }
 
-        $check_refresh_submission_url = $this->core->buildCourseUrl(['gradeable', $gradeable->getId(), $display_version, 'check_refresh']);
         $this->core->getOutput()->addVendorJs(FileUtils::joinPaths('mermaid', 'mermaid.min.js'));
 
 
@@ -1078,7 +1091,6 @@ class HomeworkView extends AbstractView {
             'hide_test_details' => $gradeable->getAutogradingConfig()->getHideTestDetails(),
             'incomplete_autograding' => $version_instance !== null ? !$version_instance->isAutogradingComplete() : false,
             'display_version' => $display_version,
-            'check_refresh_submission_url' => $check_refresh_submission_url,
             'show_testcases' => $show_testcases,
             'show_incentive_message' => $show_incentive_message
         ]);
@@ -1123,6 +1135,10 @@ class HomeworkView extends AbstractView {
             }
 
             $files = $version_instance->getFiles();
+            $processed_files = $version_instance->getProcessedFiles();
+            if (is_null($processed_files)) {
+                $processed_files = [];
+            }
 
             $param = array_merge($param, [
                 'is_notebook' => $autograding_config->isNotebookGradeable(),
@@ -1130,6 +1146,7 @@ class HomeworkView extends AbstractView {
                 'days_late' => $version_instance->getDaysLate(),
                 'num_autogrades' => $version_instance->getHistoryCount(),
                 'files' => array_merge($files['submissions'], $files['checkout']),
+                'processed_files' => $processed_files,
                 'display_version_days_late' => $version_instance->getDaysLate(),
                 'autograder_machine' => $version_instance->getAutograderMachine(),
             ]);
@@ -1188,7 +1205,7 @@ class HomeworkView extends AbstractView {
             'failed_file' => $failed_file,
             'file_count' => $file_count,
             'gradeable_id' => $gradeable->getId(),
-            'student_download' => !$gradeable->isVcs() && $gradeable->canStudentDownload(),
+            'student_download' => $gradeable->canStudentDownload(),
             'hide_test_details' => $gradeable->getAutogradingConfig()->getHideTestDetails(),
             'has_manual_grading' => $gradeable->isTaGrading(),
             'incomplete_autograding' => $version_instance !== null ? !$version_instance->isAutogradingComplete() : false,

@@ -33,7 +33,7 @@ import { buildUrl } from './utils.js';
 *
 * @param {String} [username=instructor] - username & password of who to log in as
 */
-Cypress.Commands.add('login', (username = 'instructor') => {
+Cypress.Commands.add('login', (username = 'instructor', password = username) => {
     cy.url({ decode: true }).then(($url) => {
         cy.request({
             method: 'POST',
@@ -42,7 +42,7 @@ Cypress.Commands.add('login', (username = 'instructor') => {
             followRedirect: false,
             body: {
                 user_id: username,
-                password: username,
+                password: password,
                 __csrf: username,
             },
         }).then((response) => {
@@ -88,6 +88,7 @@ Cypress.Commands.add('waitPageChange', (fn) => {
 * @param {String|String[]}
 */
 Cypress.Commands.overwrite('visit', (originalFn, options) => {
+    // eslint-disable-next-line no-useless-assignment
     let url = '';
 
     if (Array.isArray(options)) {
@@ -123,7 +124,10 @@ Cypress.Commands.add('waitAndReloadUntil', (condition, timeout, wait = 100) => {
     cy.reload();
     cy.then(() => {
         return condition().then((result) => {
-            if (result || timeout <= 0) {
+            if (timeout <= 0) {
+                throw new Error('Timed out waiting for condition');
+            }
+            if (result) {
                 return result;
             }
             // eslint-disable-next-line no-restricted-syntax

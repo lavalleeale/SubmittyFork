@@ -1,4 +1,4 @@
-/* global Widget, notebook_builder, csrfToken, builder_data, buildCourseUrl, uploadFiles, getBadItemNames, getBadImageInputs, getBadMarkdownContents */
+/* global Widget, notebook_builder, csrfToken, builder_data, buildCourseUrl, uploadFiles, getBadItemNames, getBadImageInputs, getBadMarkdownContents, getBadFileSubmissionDirectories */
 /* exported FormOptionsWidget */
 
 class FormOptionsWidget extends Widget {
@@ -13,6 +13,9 @@ class FormOptionsWidget extends Widget {
         const heading_container = this.getHeadingContainer('Form Options');
 
         const interactive_container = this.getInteractiveContainer();
+
+        // This is a fine usage of innerHTML
+        // eslint-disable-next-line no-unsanitized/property
         interactive_container.innerHTML = this.getFormOptionsTemplate();
 
         const container = document.createElement('div');
@@ -78,11 +81,7 @@ class FormOptionsWidget extends Widget {
             this.clearStatusMessages();
 
             if (result.status === 'success') {
-                const gradeable_submission_url = buildCourseUrl(['gradeable', builder_data.g_id]);
-                const edit_gradeable_url = buildCourseUrl(['gradeable', builder_data.g_id, 'update']);
-
-                this.appendStatusMessage(`Your gradeable is being installed.  To view it visit the <a href="${gradeable_submission_url}">submission page</a>.`);
-                this.appendStatusMessage(`To make other changes to the gradeable configuration visit the <a href="${edit_gradeable_url}">edit gradeable page</a>.`);
+                this.appendStatusMessage('Successfully Saved');
             }
             else {
                 this.appendStatusMessage(result.message);
@@ -102,7 +101,7 @@ class FormOptionsWidget extends Widget {
      * @returns {boolean}
      */
     validate() {
-        return this.validateFileNames() && this.validateItemNames() && this.validateImageWidgets() && this.validateMarkdownWidgets();
+        return this.validateFileNames() && this.validateItemNames() && this.validateImageWidgets() && this.validateMarkdownWidgets() && this.validateFileSubmissionDirectories();
     }
 
     /**
@@ -113,7 +112,27 @@ class FormOptionsWidget extends Widget {
     appendStatusMessage(message) {
         const status_div = document.querySelector('.form-options-widget .status');
         const p = document.createElement('p');
-        p.innerHTML = message;
+        if (message === 'Successfully Saved') {
+            const gradeable_submission_url = buildCourseUrl(['gradeable', builder_data.g_id]);
+            const edit_gradeable_url = buildCourseUrl(['gradeable', builder_data.g_id, 'update']);
+
+            const submission_page_element = document.createElement('a');
+            submission_page_element.href = gradeable_submission_url;
+            submission_page_element.innerText = 'submission page';
+
+            const edit_page_element = document.createElement('a');
+            edit_page_element.href = edit_gradeable_url;
+            edit_page_element.innerText = 'edit gradeable page';
+
+            p.appendChild(document.createTextNode('Your gradeable has been successfully saved. To view it visit the '));
+            p.appendChild(submission_page_element);
+            p.appendChild(document.createTextNode('. To make other changes to the gradeable configuration visit the '));
+            p.appendChild(edit_page_element);
+            p.appendChild(document.createTextNode('.'));
+        }
+        else {
+            p.innerText = message;
+        }
         status_div.appendChild(p);
     }
 
@@ -224,6 +243,28 @@ class FormOptionsWidget extends Widget {
         this.colorFailedInputs([''], '.markdown-textarea');
 
         return bad_markdown_conents.length === 0;
+    }
+
+    /**
+     * Validates that every file submission widget has a non-blank directory.  The directory is required as it
+     * determines where the submitter's uploaded files are stored.  Offending inputs are colored to indicate failure.
+     *
+     * @returns {Boolean} True if all file submission directories are non-blank, false otherwise.
+     */
+    validateFileSubmissionDirectories() {
+        const bad_directories = getBadFileSubmissionDirectories();
+        bad_directories.forEach((bad_directory) => {
+            if (bad_directory === '') {
+                this.appendStatusMessage('A file submission directory was found to be blank.  Ensure all file submission cells have a directory.');
+            }
+            else {
+                this.appendStatusMessage(`File submission directory '${bad_directory}' was found to be duplicated.  Ensure all file submission cells use a unique directory.`);
+            }
+        });
+
+        this.colorFailedInputs(bad_directories, '.directory-input');
+
+        return bad_directories.length === 0;
     }
 
     /**

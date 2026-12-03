@@ -1,9 +1,7 @@
 # Development Requirements
 
-# Linters
-pylint==3.3.7
-flake8-bugbear==24.12.12
-flake8==7.2.0
+# Linters and code formatter
+ruff==0.17.6
 
-# Code Formatter
-black==25.1.0
+# For cleanup_active_graders.py
+sqlalchemy==2.0.52

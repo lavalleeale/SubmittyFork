@@ -97,6 +97,98 @@ class Utils {
     }
 
     /**
+     * Check if password has at least one of the following, Upper case letter, Lower case letter, Special character, and number
+     *
+     * @param array{min_length: int, max_length: int, require_uppercase: bool, require_lowercase: bool, require_numbers: bool, require_special_chars: bool} $requirements The password requirements taken from the config file
+     */
+    public static function isValidPassword(string $password, array $requirements): bool {
+        $len = strlen($password);
+        $has_uppercase = false;
+        $has_lowercase = false;
+        $has_numbers = false;
+        $has_special = false;
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $password[$i];
+            $has_uppercase = $has_uppercase || ($ch >= 'A' && $ch <= 'Z');
+            $has_lowercase = $has_lowercase || ($ch >= 'a' && $ch <= 'z');
+            $has_numbers = $has_numbers || ($ch >= '0' && $ch <= '9');
+            $has_special = $has_special || !($ch >= 'A' && $ch <= 'Z') && !($ch >= 'a' && $ch <= 'z') && !($ch >= '0' && $ch <= '9');
+        }
+        $valid_length = ($len >= $requirements['min_length']) && ($len <= $requirements['max_length']);
+        $valid_uppercase = !$requirements['require_uppercase'] || $has_uppercase;
+        $valid_lowercase = !$requirements['require_lowercase'] || $has_lowercase;
+        $valid_numbers = !$requirements['require_numbers'] || $has_numbers;
+        $valid_special = !$requirements['require_special_chars'] || $has_special;
+        return $valid_length && $valid_uppercase && $valid_lowercase && $valid_numbers && $valid_special;
+    }
+
+    /**
+     * Check if the user ID meets requirements specified in the Submitty config file
+     *
+     * @param array<mixed> $requirements The user id requirements taken from the config file, like length, name requirements, etc.
+     */
+    public static function isAcceptedUserId(array $requirements, string $user_id, string $given_name, string $family_name, string $email): bool {
+        if (strlen($user_id) < $requirements['min_length'] || strlen($user_id) > $requirements['max_length']) {
+            return false;
+        }
+        // Allow any user ID, if it fits in the size restraints.
+        if ($requirements['any_user_id'] === true) {
+            return true;
+        }
+        if ($requirements['require_name'] === true) {
+            $name_requirements = $requirements['name_requirements'];
+            $given_first = $name_requirements['given_first'] === 'true';
+
+            $id_given_name = substr($user_id, ($given_first ? 0 : $name_requirements['family_name']), ($given_first ? $name_requirements['given_name'] : strlen($user_id)));
+            $id_family_name = substr($user_id, ($given_first ? $name_requirements['given_name'] : 0), ($given_first ? strlen($user_id) : $name_requirements['family_name']));
+            $is_given_name = (strtolower($id_given_name) === substr(strtolower($given_name), 0, $name_requirements['given_name']));
+            $is_family_name = (strtolower($id_family_name) === substr(strtolower($family_name), 0, $name_requirements['family_name']));
+            if ($is_family_name && $is_given_name) {
+                return true;
+            }
+            return false;
+        }
+        if ($requirements['require_email'] === true) {
+            if ($requirements['email_requirements']['whole_email']) {
+                return $user_id === $email;
+            }
+            elseif ($requirements['email_requirements']['whole_prefix']) {
+                $split_email = explode('@', $email);
+                $email_extension = array_pop($split_email);
+                return $user_id === implode('', $split_email);
+            }
+            else {
+                return substr($user_id, 0, $requirements['email_requirements']['prefix_count']) === substr($email, 0, $requirements['email_requirements']['prefix_count']);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks if the email extension is in the accepted emails part of the Submitty config file
+     *
+     * @param array<string> $accepted_emails Array of accepted email extensions, like @gmail.com etc.
+     */
+    public static function isAcceptedEmail(array $accepted_emails, string $email): bool {
+        $split_email = explode('@', trim($email));
+        // No @ symbol found
+        if (count($split_email) < 2) {
+            return false;
+        }
+        return in_array($split_email[count($split_email) - 1], $accepted_emails, true);
+    }
+
+    /**
+     * @return array<mixed>
+     * Generates a random verification code for self account creation.
+     */
+    public static function generateVerificationCode(Core $core, bool $isDebug): array {
+        $code = $isDebug ? '00000000' : Utils::generateRandomString();
+        $timestamp = $core->getDateTimeNow()->modify('+15 minutes'); // 15 minutes from now, may eventually set this as a configurable value.
+        return ['code' => strval($code), 'expiration' => $timestamp];
+    }
+
+    /**
      * Wrapper around the PHP function setcookie that deals with figuring out if we should be setting this cookie
      * such that it should only be accessed via HTTPS (secure) as well as allow easily passing an array to set as
      * the cookie data. This will also set the value in the $_COOKIE superglobal so that it's available without a
@@ -136,16 +228,39 @@ class Utils {
     public static function checkUploadedImageFile($id) {
         if (isset($_FILES[$id])) {
             foreach ($_FILES[$id]['tmp_name'] as $file_name) {
-                if (file_exists($file_name)) {
-                    $mime_type = mime_content_type($file_name);
-                    if (substr($mime_type, 0, strrpos($mime_type, "/")) !== "image" || getimagesize($file_name) === false) {
-                        return false;
-                    }
+                if (file_exists($file_name) && !self::isValidUploadedImage($file_name)) {
+                    return false;
                 }
             }
             return true;
         }
         return false;
+    }
+
+    public static function checkUploadedImageOrPdfFile(string $id): bool {
+        if (isset($_FILES[$id])) {
+            foreach ($_FILES[$id]['tmp_name'] as $file_name) {
+                if (file_exists($file_name) && !self::isValidUploadedImageOrPdf($file_name)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    public static function isValidUploadedImage(string $file_name): bool {
+        $mime_type = mime_content_type($file_name);
+        return is_string($mime_type) && str_starts_with($mime_type, 'image/') && getimagesize($file_name) !== false;
+    }
+
+    public static function isValidUploadedPdf(string $file_name): bool {
+        $mime_type = mime_content_type($file_name);
+        return is_string($mime_type) && $mime_type === 'application/pdf';
+    }
+
+    public static function isValidUploadedImageOrPdf(string $file_name): bool {
+        return self::isValidUploadedImage($file_name) || self::isValidUploadedPdf($file_name);
     }
 
     /**
@@ -341,5 +456,50 @@ class Utils {
         }
         // Default to returning false
         return false;
+    }
+
+    /**
+     * Builds a full page identifier based on page type and parameters for a WebSocket page.
+     *
+     * @param array<string, string> $params Parameters array containing page, term, course, and other optional parameters
+     * @return string|null Full WebSocket page identifier or null if the inputs are invalid
+     */
+    public static function buildWebSocketPageIdentifier(array $params = []): ?string {
+        if (!isset($params['page'], $params['term'], $params['course'])) {
+            return null;
+        }
+
+        $page = $params['page'];
+        $prefix = $params['term'] . '-' . $params['course'] . '-';
+
+        switch ($page) {
+            case 'discussion_forum':
+            case 'office_hours_queue':
+            case 'polls_index':
+                return $prefix . $page;
+            case 'chatrooms':
+                if (!isset($params['all_chatrooms']) && isset($params['chatroom_id'])) {
+                    return $prefix . $page . '-' . $params['chatroom_id'];
+                }
+                return $prefix . $page;
+            case 'polls':
+                if (!isset($params['poll_id']) || !isset($params['instructor'])) {
+                    return null;
+                }
+                $instructor = filter_var($params['instructor'], FILTER_VALIDATE_BOOLEAN);
+                return $prefix . $page . '-' . $params['poll_id'] . '-' . ($instructor ? 'instructor' : 'student');
+            case 'grade_inquiry':
+                if (!isset($params['gradeable_id']) || !isset($params['submitter_id'])) {
+                    return null;
+                }
+                return $prefix . $page . '-' . $params['gradeable_id'] . '_' . $params['submitter_id'];
+            case 'grading':
+                if (!isset($params['gradeable_id'])) {
+                    return null;
+                }
+                return $prefix . $page . '-' . $params['gradeable_id'];
+            default:
+                return null;
+        }
     }
 }

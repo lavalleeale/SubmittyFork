@@ -2,6 +2,22 @@
 # HELPER FUNCTION FOR INSTALLING INDIVIDUAL HOMEWORKS
 ##########################################################################
 
+##########################################################################
+# Check if this function is being run by daemon/root
+##########################################################################
+
+function is_daemon_or_root {
+    if [[ "$UID" -eq 0 ]]; then
+        return 0
+    fi
+    # the daemon user's name is installation specific, so read it from the config.
+    # stderr is discarded because submitty_users.json is not readable by
+    # instructors -- which itself means this is not the daemon.
+    local daemon_user
+    daemon_user=$(jq -r '.daemon_user // empty' "${SUBMITTY_INSTALL_DIR}/config/submitty_users.json" 2>/dev/null)
+    [[ -n "$daemon_user" && "$(whoami)" == "$daemon_user" ]]
+}
+
 function clean_homework {
     # which assignment to cleanup
     semester="$1"
@@ -131,7 +147,7 @@ function build_homework {
     else
         echo "ERROR!  This script must be run by root, or a member member of the course group."
         echo "        $my_username is NOT in $course_group"
-        exit 1
+        return 1
     fi
 
 
@@ -148,7 +164,7 @@ function build_homework {
 
 
     # copy the files to the build directory
-    rsync -ruz --delete  "$hw_source/"   "$hw_build_path" || ( echo 'ERROR: configuration source directory does not exist or DAEMON_USER cannot read this directory' ; exit 1 )
+    rsync -ruz --delete  "$hw_source/"   "$hw_build_path" || ( echo 'ERROR: configuration source directory does not exist or DAEMON_USER cannot read this directory' ; return 1 )
     find "$hw_build_path" -type d -exec chmod -f ug+rwx,g+s,o= {} \;
     find "$hw_build_path" -type f -exec chmod -f ug+rw,o= {} \;
     find "$hw_build_path" -type f -exec chgrp -f ${course_group} {} \;
@@ -166,35 +182,41 @@ function build_homework {
     if (( "$cpp_res" != 0 )); then
         echo -e "\nFailed to run cpp preprocessor on ${course_dir}/build/${assignment}/config.json"
         popd > /dev/null
-        exit 1
+        return 1
     fi
 
     # Run the complete config json through a python json syntax checker.
-    python3 "${GRADINGCODE}/json_syntax_checker.py" complete_config.json
+    "${SUBMITTY_INSTALL_DIR}/venv/bin/python3" "${GRADINGCODE}/json_syntax_checker.py" complete_config.json
     py_res="$?"
     if (( "$py_res" != 0 )); then
         echo -e "\nFailed to load the instructor config.json"
         popd > /dev/null
-        exit 1
+        return 1
     fi
 
-    # Add allowed minutes in database from config if exists
-    python3 "${SUBMITTY_INSTALL_DIR}/bin/set_allowed_mins.py" "${hw_build_path}/complete_config.json" "${semester}" "${course}" "${assignment}"
-    set_minutes="$?"
+    # if this script is run by root or the submitty_daemon user, then run the set allowed minutes script
+    if is_daemon_or_root; then
+        # Add allowed minutes in database from config if exists
+        "${SUBMITTY_INSTALL_DIR}/venv/bin/python3" "${SUBMITTY_INSTALL_DIR}/bin/set_allowed_mins.py" "${hw_build_path}/complete_config.json" "${semester}" "${course}" "${assignment}"
+        set_minutes="$?"
 
-    if (("$set_minutes" != 0)); then
-        echo -e "\nFailed to set override allowed minutes. A student listed in config.json is missing from course."
-        popd > /dev/null
-        exit 1
+        if (("$set_minutes" != 0)); then
+            echo -e "\nFailed to set override allowed minutes. A student listed in config.json is missing from course."
+            popd > /dev/null
+            return 1
+        fi
+    else
+        echo -e "\nWARNING:  To set the autograding config allowed minutes, the build_homework_function script must be run as sudo."
     fi
 
+    # Call configure.out (which has its main in /grading/main_configure.cpp)
     "${SUBMITTY_INSTALL_DIR}/bin/configure.out" complete_config.json "${course_dir}/config/build/build_${assignment}.json" "$assignment"
     configure_res="$?"
 
     if (( "$configure_res" != 0 )); then
         echo -e "\nFailed to create a complete_config.json"
         popd > /dev/null
-        exit 1
+        return 1
     fi
 
     # Remove the intermediate config
@@ -213,12 +235,12 @@ function build_homework {
         cat "$hw_build_path/log_cmake_output.txt"
         fix_permissions "$hw_config" "$hw_bin_path" "$hw_build_path" "$course_dir" "$assignment" "$course_group"
         popd > /dev/null
-        exit 1
+        return 1
     fi
 
-    # build (in parallel, 8 threads)
+    # build (in parallel)
     # quit (don't continue on to build other homeworks) if there is a compile error
-    make -j 8
+    cmake --build . --parallel "$(nproc)"
 
     # capture exit code of make
     make_res="$?"
@@ -228,14 +250,23 @@ function build_homework {
         echo -e "\nMAKE ERROR\n\n"
         fix_permissions "$hw_config" "$hw_bin_path" "$hw_build_path" "$course_dir" "$assignment" "$course_group"
         popd > /dev/null
-        exit 1
+        return 1
     fi
 
     # run the schema validator on the complete_config generated by the build process
-    "$SUBMITTY_INSTALL_DIR"/bin/config_syntax_check.py "$hw_source" "$assignment" "$semester" "$course"
+    "${SUBMITTY_INSTALL_DIR}/venv/bin/python3" "$SUBMITTY_INSTALL_DIR"/bin/config_syntax_check.py "$hw_source" "$assignment" "$semester" "$course"
 
     # generate queue file for generated_output
-    "$SUBMITTY_INSTALL_DIR"/bin/make_generated_output.py "$hw_source" "$assignment" "$semester" "$course"
+    "${SUBMITTY_INSTALL_DIR}/venv/bin/python3" "$SUBMITTY_INSTALL_DIR"/bin/make_generated_output.py "$hw_source" "$assignment" "$semester" "$course"
+
+    # only the daemon (or root) can read database.json, so skip this for
+    # instructor command line builds
+    if is_daemon_or_root; then
+      # insert the gradeable data into the db
+      "${SUBMITTY_INSTALL_DIR}/venv/bin/python3" "$SUBMITTY_INSTALL_DIR"/bin/insert_build_data.py "$hw_config" "$assignment" "$semester" "$course"
+    else
+        echo -e "\nWARNING:  Autograding testcase data was not inserted into the database.  To update it, this gradeable must be rebuilt by the daemon (via the web interface) or the build script must be run as root."
+    fi
 
     fix_permissions "$hw_config" "$hw_bin_path" "$hw_build_path" "$course_dir" "$assignment" "$course_group"
     popd > /dev/null

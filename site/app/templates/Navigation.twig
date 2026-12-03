@@ -28,6 +28,9 @@
 {% endif %}
 
 <div id="gradeables-content" class="content">
+    {% if is_self_register %}
+        <button data-testid="unregister-button" class="unregister-button btn btn-primary" onclick="confirmUnregister()" type="submit">Unregister from Course</button>
+    {% endif %}
     <h1>Gradeables</h1>
     {% if sections|length > 0 %}
         <div id="gradeables">
@@ -110,7 +113,6 @@
                     title="You must be on a team to submit to this gradeable"
                 {% else %}
                     onclick="alert('Please complete {{ button.getPrerequisite() }}.');"
-                    title="Please complete {{ button.getPrerequisite() }}."
                 {% endif %}
             {% else %}
                 {# assigns the href unless button has onclick affect #}
@@ -140,16 +142,30 @@
                 {% endif %}
                 {% if button.getDate() != null %}
                     <span class="subtitle">({{ button.getSubtitle()|nl2br }} {{ button.getDate()|date(date_format) }})</span>
-                {% else %}
+                {% else %}         
                     <span class="subtitle">{{ button.getSubtitle()|nl2br }}</span>
                 {% endif %}
             {% endif %}
         </a>
+        {% if button.getPrerequisite() is not empty %}
+            <div class="locked-gradeable-message" data-testid="locked-gradeable-message">
+                Please complete {{ button.getPrerequisite() }}.
+            </div>
+        {% endif %}
         {% if button.getProgress() != null %}
             <div class="meter">
                 <span style="width: {{ max(2, button.getProgress()) }}%"></span>
             </div>
         {% endif %}
+        {% if button.getPeerProgress() != null %}
+            <div class="meter">
+                <span
+                    class="{{ button.getPeerProgressClass() }}"
+                    style="width: {{ max(2, button.getPeerProgress()) }}%"
+                    data-testid="peer-grading-progress-bar"
+                ></span>
+            </div>
+        {% endif %}
     {% endif %}
 {% endmacro %}
-
+{% include('course/UnregisterForm.twig') %}

@@ -11,11 +11,10 @@ import random
 import shutil
 import subprocess
 import os.path
-import random
 from tempfile import TemporaryDirectory
 from submitty_utils import dateutils
 
-from sqlalchemy import Table, select
+from sqlalchemy import Table, insert, select, text, func
 
 from sample_courses import *
 from sample_courses.utils import mimic_checkout
@@ -28,6 +27,15 @@ from sample_courses.utils.create_or_generate import (
     create_gradeable_submission,
     create_pdf_annotations
     )
+
+def set_seeded_random_state(*parts):
+    """
+    Set the random state to a seeded value based on the provided parts.
+    """
+    saved_state = random.getstate()
+    seeded_rng = random.Random("|".join(str(part) for part in parts))
+    random.setstate(seeded_rng.getstate())
+    return saved_state
 
 
 class Course_create_gradeables:
@@ -54,7 +62,13 @@ class Course_create_gradeables:
 
     def add_gradeables(self) -> None:
         anon_ids = {}
+        # pre gradeable creation random state
+        initial_state = random.getstate()
         for gradeable in self.gradeables:
+
+            # set the random state to a seeded value based on the gradeable id and course code and return the previous state to be restored later
+            gradeable_state = set_seeded_random_state(gradeable.id, self.code, "gradeables")
+
             #create gradeable specific anonymous ids for users
             prev_state = random.getstate()
             for user in self.users:
@@ -62,11 +76,15 @@ class Course_create_gradeables:
                 while anon_id in anon_ids.values():
                     anon_id = generate_random_user_id(15)
                 anon_ids[user.id] = anon_id
-                gradeable_anon = Table("gradeable_anon", self.metadata, autoload=True)
-                self.conn.execute(gradeable_anon.insert(),
-                                  user_id=user.id,
-                                  g_id=gradeable.id,
-                                  anon_id=anon_id)
+                gradeable_anon = Table("gradeable_anon", self.metadata, autoload_with=self.engine)
+                self.conn.execute(
+                    insert(gradeable_anon).values(
+                        user_id=user.id,
+                        g_id=gradeable.id,
+                        anon_id=anon_id
+                    )
+                )
+            self.conn.commit()
             random.setstate(prev_state)
             # create_teams
             if gradeable.team_assignment is True:
@@ -86,7 +104,13 @@ class Course_create_gradeables:
             if gradeable.is_repository:
                 # generate the repos for the vcs gradeable
                 print(f"generating repositories for gradeable {gradeable.id}")
-                subprocess.check_call(f"sudo {SUBMITTY_INSTALL_DIR}/bin/generate_repos.py {self.semester} {self.code} {gradeable.id}", stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, shell=True)
+                subprocess.check_call(
+                    [
+                        "sudo", f"{SUBMITTY_INSTALL_DIR}/bin/generate_repos.py",
+                        str(self.semester), str(self.code), str(gradeable.id),
+                    ],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT
+                )
 
             gradeable_annotation_path = os.path.join(self.course_path, "annotations", gradeable.id)
 
@@ -107,16 +131,16 @@ class Course_create_gradeables:
                     anon_team_id = None
                     if gradeable.team_assignment is True:
                         # If gradeable is team assignment, then make sure to make a team_id and don't over submit
-                        res = self.conn.execute("SELECT teams.team_id, gradeable_teams.anon_id FROM teams INNER JOIN gradeable_teams"
-                                                f" ON teams.team_id = gradeable_teams.team_id where user_id='{user.id}' and g_id='{gradeable.id}'")
-                        temp = res.fetchall()
+                        res = self.conn.execute(text("SELECT teams.team_id, gradeable_teams.anon_id FROM teams INNER JOIN gradeable_teams"
+                                                f" ON teams.team_id = gradeable_teams.team_id where user_id='{user.id}' and g_id='{gradeable.id}'"))
+                        temp = res.all()
                         if len(temp) != 0:
                             team_id = temp[0][0]
                             anon_team_id = temp[0][1]
-                            previous_submission = select([self.electronic_gradeable_version]).where(
-                                self.electronic_gradeable_version.c['team_id'] == team_id)
-                            res = self.conn.execute(previous_submission)
-                            if res.rowcount > 0:
+                            previous_submission = select(func.count()).select_from(self.electronic_gradeable_version).where(
+                                self.electronic_gradeable_version.c.team_id == team_id)
+                            rows = self.conn.execute(previous_submission).scalar() or 0
+                            if rows > 0:
                                 continue
                             submission_path = os.path.join(gradeable_path, team_id)
                             annotation_path = os.path.join(gradeable_annotation_path, team_id)
@@ -191,20 +215,34 @@ class Course_create_gradeables:
                                 os.system("mkdir -p " + os.path.join(submission_path, str(version)))
                                 submitted = True
                                 submission_count += 1
+                                g_notification_sent = gradeable.has_release_date and gradeable.grade_released_date <= dateutils.get_current_time()
                                 current_time_string = dateutils.write_submitty_date(gradeable.submission_due_date - timedelta(days=random_days+version/versions_to_submit))
                                 if team_id is not None:
-                                    self.conn.execute(self.electronic_gradeable_data.insert(), g_id=gradeable.id, user_id=None,
-                                                 team_id=team_id, g_version=version, submission_time=current_time_string)
+                                    self.conn.execute(insert(self.electronic_gradeable_data).values(
+                                        g_id=gradeable.id, user_id=None, team_id=team_id,
+                                        g_version=version, submission_time=current_time_string
+                                    ))
                                     if version == versions_to_submit:
-                                        self.conn.execute(self.electronic_gradeable_version.insert(), g_id=gradeable.id, user_id=None,
-                                                     team_id=team_id, active_version=active_version)
+                                        self.conn.execute(
+                                            insert(self.electronic_gradeable_version).values(
+                                                g_id=gradeable.id, user_id=None, team_id=team_id,
+                                                active_version=active_version, g_notification_sent=g_notification_sent
+                                            )
+                                        )
                                     json_history["team_history"] = json_team_history[team_id]
                                 else:
-                                    self.conn.execute(self.electronic_gradeable_data.insert(), g_id=gradeable.id, user_id=user.id,
-                                                g_version=version, submission_time=current_time_string)
+                                    self.conn.execute(
+                                            insert(self.electronic_gradeable_data).values(
+                                                g_id=gradeable.id, user_id=user.id, g_version=version, submission_time=current_time_string
+                                            )
+                                    )
                                     if version == versions_to_submit:
-                                        self.conn.execute(self.electronic_gradeable_version.insert(), g_id=gradeable.id, user_id=user.id,
-                                                    active_version=active_version)
+                                        self.conn.execute(
+                                            insert(self.electronic_gradeable_version).values(
+                                                g_id=gradeable.id, user_id=user.id, active_version=active_version, g_notification_sent=g_notification_sent
+                                            )
+                                        )
+                                self.conn.commit()
                                 json_history["history"].append({"version": version, "time": current_time_string, "who": user.id, "type": "upload"})
 
                                 with open(os.path.join(submission_path, str(version), ".submit.timestamp"), "w") as open_file:
@@ -225,10 +263,10 @@ class Course_create_gradeables:
                                 elif gradeable.annotated_pdf is True:
                                     # Get a list of graders that have access to the submission
                                     assigned_graders = []
-                                    stmt = select([
+                                    stmt = select(
                                         self.peer_assign.columns.user_id,
                                         self.peer_assign.columns.grader_id
-                                    ]).where(
+                                    ).where(
                                         self.peer_assign.columns.user_id == user.id
                                     )
                                     for res in self.conn.execute(stmt):
@@ -320,14 +358,30 @@ class Course_create_gradeables:
                                 overall_comment_values['goc_user_id'] = user.id
                             if gradeable.grade_released_date < NOW and random.random() < 0.5:
                                 values['gd_user_viewed_date'] = NOW.strftime('%Y-%m-%d %H:%M:%S%z')
-                            ins = self.gradeable_data.insert().values(**values)
+                            ins = insert(self.gradeable_data).values(**values)
                             res = self.conn.execute(ins)
+                            self.conn.commit()
                             gd_id = res.inserted_primary_key[0]
                             if gradeable.type != 0 or gradeable.use_ta_grading:
                                 skip_grading = random.random()
                                 if skip_grading > 0.3 and random.random() > 0.01:
-                                    ins = self.gradeable_data_overall_comment.insert().values(**overall_comment_values)
+                                    ins = insert(self.gradeable_data_overall_comment).values(**overall_comment_values)
                                     res = self.conn.execute(ins)
+                                peer_grader_ids = []
+                                for component in gradeable.components:
+                                    if component.is_peer_component:
+                                        stmt = (
+                                            select(self.peer_assign.columns.grader_id)
+                                            .where(
+                                                self.peer_assign.columns.g_id == gradeable.id
+                                            )
+                                            .where(
+                                                self.peer_assign.columns.user_id == user.id
+                                            )
+                                            .order_by(self.peer_assign.columns.grader_id)
+                                        )
+                                        peer_grader_ids = self.conn.execute(stmt).scalars().all()
+                                        break                               
                                 for component in gradeable.components:
                                     if random.random() < 0.01 and skip_grading < 0.3:
                                         # This is used to simulate unfinished grading.
@@ -335,21 +389,48 @@ class Course_create_gradeables:
                                     if status == 0 or random.random() < 0.4:
                                         score = 0
                                     else:
-                                        max_value_score = random.randint(component.lower_clamp * 2, component.max_value * 2) / 2
-                                        uppser_clamp_score = random.randint(component.lower_clamp * 2, component.upper_clamp * 2) / 2
-                                        score = generate_probability_space({0.7: max_value_score, 0.2: uppser_clamp_score, 0.08: -max_value_score, 0.02: -99999})
+                                        max_value_score = random.randint(int(component.lower_clamp * 2), int(component.max_value * 2)) / 2
+                                        upper_clamp_score = random.randint(int(component.lower_clamp * 2), int(component.upper_clamp * 2)) / 2
+                                        score = generate_probability_space({0.7: max_value_score, 0.2: upper_clamp_score, 0.08: -max_value_score, 0.02: -99999})
                                     grade_time = gradeable.grade_start_date.strftime("%Y-%m-%d %H:%M:%S%z")
-                                    self.conn.execute(self.gradeable_component_data.insert(), gc_id=component.key, gd_id=gd_id,
-                                                 gcd_score=score, gcd_component_comment=generate_random_ta_comment(),
-                                                 gcd_grader_id=self.instructor.id, gcd_grade_time=grade_time, gcd_graded_version=versions_to_submit)
+                                    # Generate the comment and selected marks before determining the graders.
+                                    component_comment = generate_random_ta_comment()
+                                    selected_marks = []
                                     first = True
                                     first_set = False
                                     for mark in component.marks:
                                         if (random.random() < 0.5 and first_set == False and first == False) or random.random() < 0.2:
-                                            self.conn.execute(self.gradeable_component_mark_data.insert(), gc_id=component.key, gd_id=gd_id, gcm_id=mark.key, gcd_grader_id=self.instructor.id)
-                                            if(first):
+                                            selected_marks.append(mark.key)
+                                            if first:
                                                 first_set = True
                                         first = False
+
+                                    if component.is_peer_component:
+                                        grader_ids = peer_grader_ids
+                                    else:
+                                        grader_ids = [self.instructor.id]
+                                    for grader_id in grader_ids:
+                                        self.conn.execute(
+                                            insert(self.gradeable_component_data).values(
+                                                gc_id=component.key,
+                                                gd_id=gd_id,
+                                                gcd_score=score,
+                                                gcd_component_comment=component_comment,
+                                                gcd_grader_id=grader_id,
+                                                gcd_grade_time=grade_time,
+                                                gcd_graded_version=versions_to_submit
+                                            )
+                                        )
+                                        for mark_id in selected_marks:
+                                            self.conn.execute(
+                                                insert(self.gradeable_component_mark_data).values(
+                                                    gc_id=component.key,
+                                                    gd_id=gd_id,
+                                                    gcm_id=mark_id,
+                                                    gcd_grader_id=grader_id
+                                                )
+                                            )
+                                self.conn.commit()
 
                     if gradeable.type == 0 and os.path.isdir(submission_path):
                         os.system(f"chown -R submitty_php:{self.code}_tas_www {submission_path}")
@@ -359,7 +440,7 @@ class Course_create_gradeables:
 
                     if (gradeable.type != 0 and gradeable.grade_start_date < NOW and ((gradeable.has_release_date is True and gradeable.grade_released_date < NOW) or random.random() < 0.5) and
                        random.random() < 0.9 and (ungraded_section != (user.get_detail(self.code, 'registration_section') if gradeable.grade_by_registration else user.get_detail(self.code, 'rotating_section')))):
-                        res = self.conn.execute(self.gradeable_data.insert(), g_id=gradeable.id, gd_user_id=user.id)
+                        res = self.conn.execute(insert(self.gradeable_data).values({"g_id": gradeable.id, "gd_user_id": user.id }))
                         gd_id = res.inserted_primary_key[0]
                         skip_grading = random.random()
                         for component in gradeable.components:
@@ -370,10 +451,19 @@ class Course_create_gradeables:
                             elif gradeable.type == 1:
                                 score = generate_probability_space({0.2: 0, 0.1: 0.5}, 1)
                             else:
-                                score = random.randint(component.lower_clamp * 2, component.upper_clamp * 2) / 2
+                                score = random.randint(int(component.lower_clamp * 2), int(component.upper_clamp * 2)) / 2
                             grade_time = gradeable.grade_start_date.strftime("%Y-%m-%d %H:%M:%S%z")
-                            self.conn.execute(self.gradeable_component_data.insert(), gc_id=component.key, gd_id=gd_id,
-                                         gcd_score=score, gcd_component_comment="", gcd_grader_id=self.instructor.id, gcd_grade_time=grade_time, gcd_graded_version=-1)
+                            self.conn.execute(
+                                insert(self.gradeable_component_data).values(
+                                    gc_id=component.key, gd_id=gd_id, gcd_score=score, gcd_component_comment="",
+                                    gcd_grader_id=self.instructor.id, gcd_grade_time=grade_time, gcd_graded_version=-1
+                                )
+                            )
+                        self.conn.commit()
+            # restore the random state to the previous state before the last iteration
+            random.setstate(gradeable_state)
+        # restore the random state to the previous state before the gradeable loop
+        random.setstate(initial_state)
 
         # This segment adds the sample data for features in the sample course only
         if self.code == 'sample':
@@ -393,27 +483,29 @@ class Course_create_gradeables:
                     shutil.move(os.path.join(inner_folder, f), os.path.join(student_image_folder, f))
             course_materials_source = os.path.join(SUBMITTY_REPOSITORY, 'sample_files', 'course_materials')
             course_materials_folder = os.path.join(SUBMITTY_DATA_DIR, 'courses', self.semester, self.code, 'uploads', 'course_materials')
-            course_materials_table = Table("course_materials", self.metadata, autoload=True)
+            course_materials_table = Table("course_materials", self.metadata, autoload_with=self.engine)
             for dpath, dirs, files in os.walk(course_materials_source):
                 inner_dir=os.path.relpath(dpath, course_materials_source)
                 if inner_dir!=".":
                     dir_to_make=os.path.join(course_materials_folder, inner_dir)
                     os.mkdir(dir_to_make)
                     subprocess.run(["chown", "submitty_php:submitty_php", dir_to_make])
-                    self.conn.execute(course_materials_table.insert(),
-                            path=dir_to_make,
-                            type=2,
-                            release_date='2022-01-01 00:00:00',
-                            hidden_from_students=False,
-                            priority=0)
+                    self.conn.execute(
+                        insert(course_materials_table).values(
+                            path=dir_to_make, type=2, release_date='2022-01-01 00:00:00',
+                            hidden_from_students=False, priority=0
+                        )
+                    )
+                    self.conn.commit()
                 for f in files:
                     tmpfilepath= os.path.join(dpath,f)
                     filepath=os.path.join(course_materials_folder, os.path.relpath(tmpfilepath, course_materials_source))
                     shutil.copy(tmpfilepath, filepath)
                     subprocess.run(["chown", "submitty_php:submitty_php", filepath])
-                    self.conn.execute(course_materials_table.insert(),
-                                path=filepath,
-                                type=0,
-                                release_date='2022-01-01 00:00:00',
-                                hidden_from_students=False,
-                                priority=0)
+                    self.conn.execute(
+                        insert(course_materials_table).values(
+                            path=filepath, type=0, release_date='2022-01-01 00:00:00',
+                            hidden_from_students=False, priority=0
+                        )
+                    )
+                self.conn.commit()

@@ -3,6 +3,7 @@
 --
 
 
+
 SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
@@ -111,6 +112,9 @@ CREATE FUNCTION public.sync_courses_user() RETURNS trigger
                         user_email,
                         user_email_secondary,
                         user_email_secondary_notify,
+                        user_personal_webpage,
+                        user_github_username, 
+                        user_linkedin_username,
                         time_zone,
                         user_preferred_locale,
                         display_image_state,
@@ -134,6 +138,9 @@ CREATE FUNCTION public.sync_courses_user() RETURNS trigger
                         || quote_literal(user_row.user_email) || ', ' 
                         || quote_literal(user_row.user_email_secondary) || ', ' 
                         || quote_literal(user_row.user_email_secondary_notify) || ', ' 
+                        || quote_literal(user_row.user_personal_webpage) || ', '
+                        || quote_literal(user_row.user_github_username) || ', '
+                        || quote_literal(user_row.user_linkedin_username) || ', '
                         || quote_literal(user_row.time_zone) || ', '
                         || quote_nullable(user_row.user_preferred_locale) || ', '
                         || quote_literal(user_row.display_image_state) || ', '
@@ -353,6 +360,9 @@ CREATE FUNCTION public.sync_user() RETURNS trigger
                     || 'user_email=' || quote_literal(NEW.user_email) || ', '
                     || 'user_email_secondary=' || quote_literal(NEW.user_email_secondary) || ', '
                     || 'user_email_secondary_notify=' || quote_literal(NEW.user_email_secondary_notify) || ', '
+                    || 'user_linkedin_username=' || quote_literal(NEW.user_linkedin_username) || ', '
+                    || 'user_github_username=' || quote_literal(NEW.user_github_username) || ', '
+                    || 'user_personal_webpage=' || quote_literal(NEW.user_personal_webpage) || ', '
                     || 'time_zone=' || quote_literal(NEW.time_zone) || ', '
                     || 'user_preferred_locale=' || quote_nullable(NEW.user_preferred_locale) || ', '
                     || 'display_image_state=' || quote_literal(NEW.display_image_state) || ', '
@@ -443,6 +453,7 @@ CREATE TABLE public.courses (
     owner_name character varying(255) NOT NULL,
     self_registration_type smallint DEFAULT 0,
     default_section_id character varying(255),
+    unarchivable boolean DEFAULT false,
     CONSTRAINT course_validate CHECK (((course)::text ~ '^[a-zA-Z0-9_-]*$'::text)),
     CONSTRAINT group_validate CHECK (((group_name)::text ~ '^[a-zA-Z0-9_-]*$'::text)),
     CONSTRAINT owner_validate CHECK (((owner_name)::text ~ '^[a-zA-Z0-9_-]*$'::text))
@@ -562,6 +573,38 @@ ALTER SEQUENCE public.global_calendar_items_id_seq OWNED BY public.global_calend
 
 
 --
+-- Name: instructor_sql_queries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.instructor_sql_queries (
+    id integer NOT NULL,
+    user_id character varying,
+    query_name character varying(255),
+    query text
+);
+
+
+--
+-- Name: instructor_sql_queries_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.instructor_sql_queries_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: instructor_sql_queries_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.instructor_sql_queries_id_seq OWNED BY public.instructor_sql_queries.id;
+
+
+--
 -- Name: mapped_courses; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -593,6 +636,17 @@ CREATE TABLE public.migrations_system (
     id character varying(100) NOT NULL,
     commit_time timestamp without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     status numeric(1,0) DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: notification_default; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.notification_default (
+    user_id character varying NOT NULL,
+    term character varying NOT NULL,
+    course character varying NOT NULL
 );
 
 
@@ -659,6 +713,21 @@ CREATE TABLE public.terms (
 
 
 --
+-- Name: unverified_users; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.unverified_users (
+    user_id character varying(50) NOT NULL,
+    user_givenname character varying NOT NULL,
+    user_password character varying,
+    user_familyname character varying NOT NULL,
+    user_email character varying NOT NULL,
+    verification_code character varying(40),
+    verification_expiration timestamp with time zone DEFAULT now()
+);
+
+
+--
 -- Name: users; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -686,6 +755,10 @@ CREATE TABLE public.users (
     display_name_order character varying(255) DEFAULT 'GIVEN_F'::character varying NOT NULL,
     display_pronouns boolean DEFAULT false,
     user_preferred_locale character varying,
+    date_format character varying(3) DEFAULT 'YMD'::character varying,
+    user_linkedin_username character varying(50) DEFAULT ''::character varying NOT NULL,
+    user_github_username character varying(50) DEFAULT ''::character varying NOT NULL,
+    user_personal_webpage character varying(255) DEFAULT ''::character varying NOT NULL,
     CONSTRAINT user_preferred_familyname_not_empty CHECK (((user_preferred_familyname)::text <> ''::text)),
     CONSTRAINT user_preferred_givenname_not_empty CHECK (((user_preferred_givenname)::text <> ''::text)),
     CONSTRAINT users_user_access_level_check CHECK (((user_access_level >= 1) AND (user_access_level <= 3))),
@@ -745,6 +818,13 @@ ALTER TABLE ONLY public.emails ALTER COLUMN id SET DEFAULT nextval('public.email
 --
 
 ALTER TABLE ONLY public.global_calendar_items ALTER COLUMN id SET DEFAULT nextval('public.global_calendar_items_id_seq'::regclass);
+
+
+--
+-- Name: instructor_sql_queries id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instructor_sql_queries ALTER COLUMN id SET DEFAULT nextval('public.instructor_sql_queries_id_seq'::regclass);
 
 
 --
@@ -810,6 +890,14 @@ ALTER TABLE ONLY public.emails
 
 
 --
+-- Name: instructor_sql_queries instructor_sql_queries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instructor_sql_queries
+    ADD CONSTRAINT instructor_sql_queries_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: mapped_courses mapped_courses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -831,6 +919,14 @@ ALTER TABLE ONLY public.migrations_master
 
 ALTER TABLE ONLY public.migrations_system
     ADD CONSTRAINT migrations_system_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: notification_default notification_default_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.notification_default
+    ADD CONSTRAINT notification_default_pkey PRIMARY KEY (user_id);
 
 
 --
@@ -1016,6 +1112,14 @@ ALTER TABLE ONLY public.saml_mapped_users
 
 
 --
+-- Name: instructor_sql_queries instructor_sql_queries_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instructor_sql_queries
+    ADD CONSTRAINT instructor_sql_queries_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(user_id) ON DELETE CASCADE;
+
+
+--
 -- Name: mapped_courses mapped_courses_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1042,4 +1146,5 @@ ALTER TABLE ONLY public.vcs_auth_tokens
 --
 -- PostgreSQL database dump complete
 --
+
 

@@ -1,5 +1,19 @@
 #!/usr/bin/env bash
 
+# Get arguments
+for cli_arg in "$@"
+do
+    if [[ $cli_arg =~ ^config=.* ]]; then
+        SUBMITTY_CONFIG_DIR="$(readlink -f "$(echo "$cli_arg" | cut -f2 -d=)")"
+    fi
+done
+
+if [ -z "${SUBMITTY_CONFIG_DIR}" ]; then
+    echo "ERROR: This script requires a config dir argument"
+    echo "Usage: ${BASH_SOURCE[0]} config=<config dir>"
+    exit 1
+fi
+
 # This function is from https://github.com/travis-ci/travis-build/blob/master/lib/travis/build/bash/travis_retry.bash
 ANSI_RED="\033[31;1m"
 ANSI_RESET="\033[0m"
@@ -31,18 +45,6 @@ mkdir -p ${SUBMITTY_INSTALL_DIR}
 mkdir -p ${SUBMITTY_DATA_DIR}
 mkdir -p ${SUBMITTY_INSTALL_DIR}/src
 cp -r grading/ ${SUBMITTY_INSTALL_DIR}/src/
-
-# --------------------------------------
-echo "Getting DrMemory..."
-mkdir -p ${SUBMITTY_INSTALL_DIR}/DrMemory
-pushd /tmp
-DRMEM_TAG=release_2.0.1
-DRMEM_VER=2.0.1-2
-wget_retry wget https://github.com/DynamoRIO/drmemory/releases/download/${DRMEM_TAG}/DrMemory-Linux-${DRMEM_VER}.tar.gz
-tar -xpzf DrMemory-Linux-${DRMEM_VER}.tar.gz -C ${SUBMITTY_INSTALL_DIR}/DrMemory
-ln -s ${SUBMITTY_INSTALL_DIR}/DrMemory/DrMemory-Linux-${DRMEM_VER} ${SUBMITTY_INSTALL_DIR}/drmemory
-rm DrMemory-Linux-${DRMEM_VER}.tar.gz
-popd
 
 # --------------------------------------
 pushd /tmp
@@ -121,7 +123,7 @@ popd
 # CLONE OR UPDATE THE HELPER SUBMITTY CODE REPOSITORIES
 #################
 
-/bin/bash ${SUBMITTY_REPOSITORY}/.setup/bin/update_repos.sh
+/bin/bash "${SUBMITTY_REPOSITORY}/.setup/bin/update_repos.sh" "config=${SUBMITTY_CONFIG_DIR:?}"
 
 if [ $? -eq 1 ]; then
     echo -n "\nERROR: FAILURE TO CLONE OR UPDATE SUBMITTY HELPER REPOSITORIES\n"

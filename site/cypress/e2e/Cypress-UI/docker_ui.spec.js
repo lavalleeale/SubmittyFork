@@ -17,12 +17,23 @@ const docker_ui_path = '/admin/docker';
  *         "submitty/python:latest",
  *         "submitty/clang:latest",
  *         "submitty/gcc:latest",
+ *         "submitty/rust:latest",
  *         "submitty/java:latest",
- *         "submitty/pdflatex:latest",
+ *         "submitty/pdflatex:latest"
+ *     ],
+ *     "python": [
+ *         "submitty/autograding-default:latest",
+ *         "submitty/python:latest"
+ *     ],
+ *     "cpp": [
+ *         "submitty/autograding-default:latest",
+ *         "submitty/clang:latest",
+ *         "submitty/gcc:latest"
+ *     ],
+ *     "notebook": [
+ *         "submitty/autograding-default:latest"
  *     ]
  * }
- * NOTE: sysinfo log is currently broken, so docker version will always show Error. Once this is fixed,
- * we should uncomment the relevant test.
  */
 
 describe('Docker UI Test', () => {
@@ -30,62 +41,76 @@ describe('Docker UI Test', () => {
         cy.login();
         cy.visit(docker_ui_path);
     });
-    // !DEPRECATED: Installer will also update the docker info
-    // it('Should be the first update', () => {
-    //     // No info update should be made before this test...
-    //     // Check if the update time is "Unknown"
-    //     cy.get(':nth-child(1) > p')
-    //         .should('contain.text', 'Unknown');
-    //     // Check if the OS info is empty
-    //     cy.get('.machine-table > tbody:nth-child(1) > tr:nth-child(3) > td:nth-child(3)')
-    //         .invoke('text')
-    //         .should('match', /[\n ]*/);
-    // });
 
     it('Should update the machine information', () => {
         // Click "Update dockers and machines" button
-        cy.get('#update-machines')
-            .should('have.text', ' Update dockers and machines')
+        cy.get('[data-testid="update-machines"]')
+            .first()
+            .should('contain', ' Update dockers and machines')
             .click();
         // Should prompt a success message
-        cy.get('.alert-success')
-            .invoke('text')
-            .should('contain', 'Successfully queued the system to update'
-            + ' docker, please refresh the page in a bit.');
+        cy.get('[data-testid="docker-status"]')
+            .eq(0)
+            .should('contain.text', 'Changes applying...');
+        cy.get('[data-testid="docker-status"]')
+            .eq(1)
+            .should('contain.text', 'Changes applying...');
 
-        // Allow the system to update the info and reload
-        // NOTE: Will currently always be Error. Fix sysinfo logging to fix this.
+        // Allow the system to update the info
+        // Don't reload so the log stays visible
+        cy.get('[data-testid="docker-status"]')
+            .eq(0, { timeout: 60000 })
+            .should('contain.text', 'Changes applied, manually reload the page to view them!');
+
+        cy.get('[data-testid="docker-status"]')
+            .eq(1, { timeout: 60000 }) // <-- Move timeout here
+            .should('contain.text', 'Changes applied, manually reload the page to view them!');
+
+        // Log button should now be visible on both copies
+        cy.get('[data-testid="docker-log-button"]').eq(0).should('be.visible');
+        cy.get('[data-testid="docker-log-button"]').eq(1).should('be.visible');
+
+        // Click one Log button, the closes log should open
+        cy.get('[data-testid="docker-log-button"]').eq(0).click();
+        cy.get('[data-testid="docker-status-log"]').eq(0).should('be.visible');
+        cy.get('[data-testid="docker-status-log"]').eq(1).should('not.be.visible');
+
+        // Both logs should show identical log content (this works even if the log isn't visible)
+        cy.get('[data-testid="docker-status-log"]').eq(0).invoke('text').then((topText) => {
+            cy.get('[data-testid="docker-status-log"]').eq(1).invoke('text').should('eq', topText);
+        });
+
+        // Now reload
         // eslint-disable-next-line no-restricted-syntax
         cy.waitAndReloadUntil(() => {
             return cy.get('[data-testid="docker-version"]')
                 .invoke('text')
                 .then((text) => {
-                    return text !== 'Error';
+                    return text !== 'Unknown';
                 });
         }, 10000);
+
         // Updated time should not be "Unknown"
         cy.get('[data-testid="systemwide-info"]')
             .should('not.contain.text', 'Unknown');
         // Updated OS info should not be empty
         cy.get('[data-testid="system-info"]')
             .should('not.be.empty');
-        // Updated docker version should not be "Error"
+        // Updated docker version should not be "Unknown"
         cy.get('[data-testid="docker-version"]')
-            .should('not.contain.text', 'Error');
+            .should('not.contain.text', 'Unknown');
     });
 
     it('Should filter images with tags', () => {
-        // These tags have no images
-        ['cpp', 'et-cetera', 'notebook', 'python'].forEach((tag) => {
-            cy.get(`button[data-capability="${tag}"]`)
-                .click();
-            cy.get('.image-row')
-                .should('not.be.visible');
-        });
+        // This tag has no images
+        cy.get('button[data-capability=\'et-cetera\']')
+            .click();
+        cy.get('[data-testid="image-row"]')
+            .should('not.be.visible');
         // Default filter should have all images
         cy.get('button[data-capability=\'default\']')
             .click();
-        cy.get('.image-row')
+        cy.get('[data-testid="image-row"]')
             .should('be.visible');
     });
 
@@ -109,17 +134,24 @@ describe('Docker UI Test', () => {
             .should('not.be.disabled')
             .click();
 
-        cy.get('.alert-error')
+        cy.get('[data-testid="popup-message"]')
             .should('have.text', 'submitty/invalid-image not found on DockerHub');
     });
 
     it('Should link existed image to a new tag', () => {
-        // Check empty tag list, should have `cpp'
+        // Verify DockerUI status is "Up-to-Date"
+        cy.get('[data-testid="docker-status"]')
+            .should('contain.text', 'Up-to-Date');
+
+        // Check empty tag list, should have `et-cetera'
         cy.get('#capabilities-list')
-            .contains('cpp');
+            .contains('et-cetera');
+
+        cy.intercept('POST', '**/admin/add_image').as('addImage');
+
         // Check valid format and valid image
         cy.get('#capability-form')
-            .select('cpp');
+            .select('et-cetera');
         cy.get('#add-field')
             .clear();
         cy.get('#add-field')
@@ -128,25 +160,59 @@ describe('Docker UI Test', () => {
             .should('not.be.disabled')
             .click();
 
-        cy.get('.alert-success')
-            .should('have.text', 'submitty/autograding-default:latest'
-            + ' found on DockerHub and queued to be added!');
+        // Wait for the add image request to complete
+        cy.wait('@addImage');
 
-        // Allow the system to update the info and reload
+        // Check success message for adding to config
+        cy.get('.alert-success')
+            .should('contain.text', 'submitty/autograding-default:latest has been added to the configuration!');
+
+        // Badge should show the same confirmation on both copies
+        cy.get('[data-testid="docker-status"]')
+            .eq(0)
+            .should('contain.text', 'submitty/autograding-default:latest has been added to the configuration! Click "Update dockers and machines" to apply the changes.');
+        cy.get('[data-testid="docker-status"]')
+            .eq(1)
+            .should('contain.text', 'submitty/autograding-default:latest has been added to the configuration! Click "Update dockers and machines" to apply the changes.');
+
+        // Verify DockerUI status has changed to "Changes Pending"
         // eslint-disable-next-line no-restricted-syntax
         cy.waitAndReloadUntil(() => {
-            return cy.get('#capabilities-list')
+            return cy.get('[data-testid="docker-status"]')
                 .invoke('text')
                 .then((text) => {
-                    return !text.includes('cpp');
+                    return text.includes('Changes Pending');
                 });
-        }, 10000);
+        }, 2000);
+
+        // Update the machine to link existing image to a new tag
+        cy.get('[data-testid="update-machines"]')
+            .first()
+            .click();
+        cy.get('[data-testid="docker-status"]')
+            .eq(0)
+            .should('contain.text', 'Changes applying...');
+        cy.get('[data-testid="docker-status"]')
+            .eq(1)
+            .should('contain.text', 'Changes applying...');
+
+        // Wait until the system updates
+        // eslint-disable-next-line no-restricted-syntax
+        cy.waitAndReloadUntil(() => {
+            return cy.get('[data-testid="docker-status"]')
+                .invoke('text')
+                .then((text) => {
+                    return text.includes('Up-to-Date');
+                });
+        }, 10000, 500);
 
         // Check the empty tag list
         cy.get('#capabilities-list')
-            .should('not.contain.text', 'cpp');
+            .should('not.contain.text', 'et-cetera');
 
         // Try to add it again, should fail
+        cy.get('#capability-form')
+            .select('et-cetera');
         cy.get('#add-field')
             .clear();
         cy.get('#add-field')
@@ -157,13 +223,19 @@ describe('Docker UI Test', () => {
 
         cy.get('.alert-error')
             .should('have.text', 'submitty/autograding-default:latest '
-            + 'already exists in capability cpp');
+            + 'already exists in capability et-cetera');
     });
 
     // NOTE: Can be refactored later to speed up the Cypress test since
     //       we need to wait for the system to install the image
+    //       Currently, using one of the smaller images submitty/prolog:8.
     it('Should add new image and remove it', () => {
-        cy.reload();
+        // Verify DockerUI status is "Up-to-Date"
+        cy.get('[data-testid="docker-status"]')
+            .should('contain.text', 'Up-to-Date');
+
+        cy.intercept('POST', '**/admin/add_image').as('addImage');
+
         // Add a new image
         cy.get('#capability-form')
             .select('python');
@@ -174,9 +246,41 @@ describe('Docker UI Test', () => {
         cy.get('#send-button')
             .should('not.be.disabled')
             .click();
+
+        // Wait for the add image request to complete
+        cy.wait('@addImage');
+
+        // Check success message for adding to config
         cy.get('.alert-success')
-            .should('have.text', 'submitty/prolog:8 found on DockerHub'
-            + ' and queued to be added!');
+            .should('contain.text', 'submitty/prolog:8 has been added to the configuration!');
+
+        cy.get('[data-testid="docker-status"]')
+            .eq(0)
+            .should('contain.text', 'submitty/prolog:8 has been added to the configuration! Click "Update dockers and machines" to apply the changes.');
+        cy.get('[data-testid="docker-status"]')
+            .eq(1)
+            .should('contain.text', 'submitty/prolog:8 has been added to the configuration! Click "Update dockers and machines" to apply the changes.');
+
+        // Verify DockerUI status has changed to "Changes Pending"
+        // eslint-disable-next-line no-restricted-syntax
+        cy.waitAndReloadUntil(() => {
+            return cy.get('[data-testid="docker-status"]')
+                .invoke('text')
+                .then((text) => {
+                    return text.includes('Changes Pending');
+                });
+        }, 2000);
+
+        // Update the machine to pull the image
+        cy.get('[data-testid="update-machines"]')
+            .first()
+            .click();
+        cy.get('[data-testid="docker-status"]')
+            .eq(0)
+            .should('contain.text', 'Changes applying...');
+        cy.get('[data-testid="docker-status"]')
+            .eq(1)
+            .should('contain.text', 'Changes applying...');
 
         // Allow the system to install the image and update UI
         // eslint-disable-next-line no-restricted-syntax
@@ -185,11 +289,22 @@ describe('Docker UI Test', () => {
                 const exists = $body.find('[data-image-id="submitty/prolog:8"]').length > 0;
                 return exists;
             });
-        }, 10000, 500);
+        }, 60000, 500);
+
+        // Wait for 2 seconds so that file modification times are different. See https://github.com/Submitty/Submitty/pull/12216 for details.
+        // eslint-disable-next-line cypress/no-unnecessary-waiting
+        cy.wait(2000);
+        cy.reload();
+
+        // Verify DockerUI status is "Up-to-Date"
+        cy.get('[data-testid="docker-status"]')
+            .should('contain.text', 'Up-to-Date');
 
         // Check if the image can be removed
         cy.get('[data-image-id="submitty/prolog:8"]')
             .should('contain.text', 'Remove');
+
+        cy.intercept('POST', '**/admin/remove_image').as('removeImage');
 
         // Remove the image
         cy.get('[data-image-id="submitty/prolog:8"]')
@@ -199,7 +314,85 @@ describe('Docker UI Test', () => {
         // Confirm dialog return true
         cy.on('window:confirm', () => true);
 
+        // Wait for the remove image request to complete
+        cy.wait('@removeImage');
+
+        cy.get('.alert-success')
+            .should('contain.text', 'submitty/prolog:8 has been removed from the configuration.');
+
+        cy.get('[data-testid="docker-status"]')
+            .eq(0)
+            .should('contain.text', 'submitty/prolog:8 has been removed from the configuration! Click "Update dockers and machines" to apply the changes.');
+        cy.get('[data-testid="docker-status"]')
+            .eq(1)
+            .should('contain.text', 'submitty/prolog:8 has been removed from the configuration! Click "Update dockers and machines" to apply the changes.');
+
+        // Verify DockerUI status has changed to "Changes Pending"
+        // eslint-disable-next-line no-restricted-syntax
+        cy.waitAndReloadUntil(() => {
+            return cy.get('[data-testid="docker-status"]')
+                .invoke('text')
+                .then((text) => {
+                    return text.includes('Changes Pending');
+                });
+        }, 2000);
+
+        // Update the machine to remove the image
+        cy.get('[data-testid="update-machines"]')
+            .first()
+            .click();
+        cy.get('[data-testid="docker-status"]')
+            .eq(0)
+            .should('contain.text', 'Changes applying...');
+        cy.get('[data-testid="docker-status"]')
+            .eq(1)
+            .should('contain.text', 'Changes applying...');
+
+        // Reload the page and wait until the image is removed
+        // eslint-disable-next-line no-restricted-syntax
+        cy.waitAndReloadUntil(() => {
+            return cy.get('body').then(($body) => {
+                const exists = $body.find('[data-image-id="submitty/prolog:8"]').length > 0;
+                return !exists;
+            });
+        }, 60000, 500);
+
+        cy.reload();
+
+        // Wait until the system updates
+        // eslint-disable-next-line no-restricted-syntax
+        cy.waitAndReloadUntil(() => {
+            return cy.get('[data-testid="docker-status"]')
+                .invoke('text')
+                .then((text) => {
+                    return text.includes('Up-to-Date');
+                });
+        }, 10000, 500);
+
+        // Final verification
         cy.get('[data-image-id="submitty/prolog:8"]')
             .should('not.exist');
+    });
+
+    it('Should test instructor user permissions', () => {
+        // Logout current user
+        cy.logout();
+
+        // Login as an instructor but not a faculty member
+        cy.login('manne');
+        cy.visit(docker_ui_path);
+
+        // Update docker and machines button should not exist
+        cy.get('[data-testid="update-machines"]').should('not.exist');
+
+        // images should be visible
+        cy.get('[data-testid="image-row"]').should('exist');
+        cy.get('[data-testid="image-row"]').contains('submitty/autograding-default');
+
+        // Add image to capability section should not exist
+        cy.get('[data-testid="add-image-to-capability"]').should('not.exist');
+
+        // Should show permission error message
+        cy.get('[data-testid="no-permission-banner"]').should('contain.text', 'You do not have permission to add images to capabilities.');
     });
 });
